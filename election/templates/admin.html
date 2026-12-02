@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <div class="row-between">
+    <h1>管理後台</h1>
+    <a href="{{ url_for('admin_logout') }}">登出</a>
+  </div>
+
+  <p>目前狀態：
+    {% if result.status == 'open' %}<strong class="ok">投票中</strong>（{{ result.opened_at | dt }} 開始）
+    {% elif result.status == 'closed' %}<strong>已結束</strong>（{{ result.closed_at | dt }} 結束）
+    {% else %}<strong>尚未開始</strong>{% endif %}
+  </p>
+
+  <form method="post" action="{{ url_for('admin_status') }}" class="inline"
+        onsubmit="return confirm('確定要變更投票狀態嗎？');">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    {% if result.status != 'open' %}
+      <button class="btn primary" name="action" value="open">開始投票</button>
+    {% else %}
+      <button class="btn danger" name="action" value="close">結束投票</button>
+    {% endif %}
+  </form>
+  <a class="btn" href="{{ url_for('board') }}" target="_blank">開啟投影看板</a>
+  <a class="btn" href="{{ url_for('admin_results_csv') }}">下載開票結果 CSV</a>
+  <a class="btn" href="{{ url_for('admin_log_csv') }}">下載投票時間紀錄 CSV</a>
+</section>
+
+<section class="card">
+  <h2>投票概況</h2>
+  <p>已投票 {{ result.voted }} / {{ result.total_members }} 人（{{ result.turnout }}%），
+     選票 {{ result.ballots }} 張
+     {% if result.consistent %}<span class="ok">✓ 人數與票數一致</span>
+     {% else %}<span class="warn">⚠ 人數與票數不一致！</span>{% endif %}
+  </p>
+  {% for p in result.positions %}
+    <h3>{{ p.title }}</h3>
+    <table>
+      <tr><th>候選人</th><th>票數</th></tr>
+      {% for c in p.candidates %}
+        <tr class="{{ 'leading' if c.leading }}"><td>{{ c.name }}</td><td>{{ c.votes }}</td></tr>
+      {% endfor %}
+      <tr class="muted"><td>棄權</td><td>{{ p.abstain }}</td></tr>
+    </table>
+  {% endfor %}
+</section>
+
+<section class="card">
+  <h2>投票時間紀錄</h2>
+  <p class="muted small">只記錄誰在何時投票，不記錄投給誰。</p>
+  <table>
+    <tr><th>學號</th><th>姓名</th><th>投票時間</th></tr>
+    {% for r in log %}
+      <tr><td>{{ r.student_id }}</td><td>{{ r.name }}</td>
+          <td>{{ (r.voted_at | dt) or '—' }}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endblock %}

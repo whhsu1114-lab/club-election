@@ -1,0 +1,55 @@
+-- 社團幹部選舉系統 資料表
+-- 設計重點：「誰投了票」(members) 與「投了什麼」(ballots / ballot_items) 完全分開，
+-- 兩邊之間沒有任何欄位可以互相對應，藉此達成無記名投票。
+
+PRAGMA foreign_keys = ON;
+
+-- 社員名冊：只記錄「是否已投票」與「投票時間」，不記錄投給誰
+CREATE TABLE IF NOT EXISTS members (
+    student_id   TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    code_hash    TEXT NOT NULL,          -- 投票碼的雜湊值（不存明碼）
+    voted_at     TEXT                    -- 投票時間 (ISO 8601, Asia/Taipei)；NULL = 尚未投票
+);
+
+-- 選舉職位，例如 社長、副社長
+CREATE TABLE IF NOT EXISTS positions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    title       TEXT NOT NULL UNIQUE,
+    sort_order  INTEGER NOT NULL DEFAULT 0
+);
+
+-- 候選人
+CREATE TABLE IF NOT EXISTS candidates (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    position_id  INTEGER NOT NULL REFERENCES positions(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    intro        TEXT NOT NULL DEFAULT '',
+    UNIQUE (position_id, name)
+);
+
+-- 選票：用隨機 ID 當主鍵，並使用 WITHOUT ROWID，
+-- 讓資料在檔案中依隨機 ID 排序，而不是依寫入順序 → 無法用「第幾張票」對應「第幾個投票的人」。
+-- 刻意不存時間欄位，避免用投票時間反推是誰投的。
+CREATE TABLE IF NOT EXISTS ballots (
+    ballot_id  TEXT PRIMARY KEY
+) WITHOUT ROWID;
+
+-- 每張選票在各職位的選擇；candidate_id 為 NULL 表示該職位投廢票／棄權
+CREATE TABLE IF NOT EXISTS ballot_items (
+    ballot_id     TEXT NOT NULL REFERENCES ballots(ballot_id) ON DELETE CASCADE,
+    position_id   INTEGER NOT NULL REFERENCES positions(id),
+    candidate_id  INTEGER REFERENCES candidates(id),
+    PRIMARY KEY (ballot_id, position_id)
+) WITHOUT ROWID;
+
+-- 系統設定：選舉狀態 (pending / open / closed)、選舉名稱等
+CREATE TABLE IF NOT EXISTS settings (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
+
+INSERT OR IGNORE INTO settings (key, value) VALUES ('status', 'pending');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('title', '社團幹部選舉');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('opened_at', '');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('closed_at', '');

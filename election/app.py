@@ -1,0 +1,263 @@
+"""Flask 網頁介面：社員投票、即時看板、管理後台。"""
+import csv
+import hmac
+import io
+import os
+import secrets
+import time
+from collections import defaultdict, deque
+from functools import wraps
+
+from flask import (
+    Flask, Response, abort, flash, g, jsonify, redirect, render_template,
+    request, session, url_for,
+)
+
+from . import clock, db
+
+# 登入失敗限制：同一 IP 在 WINDOW 秒內最多失敗 MAX_FAILS 次
+MAX_FAILS = 10
+WINDOW = 300
+
+
+def create_app(config: dict | None = None) -> Flask:
+    app = Flask(__name__)
+    app.config.update(
+        DATABASE=os.environ.get("ELECTION_DB", "election.db"),
+        SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
+        ADMIN_PASSWORD=os.environ.get("ADMIN_PASSWORD", ""),
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+    )
+    if config:
+        app.config.update(config)
+
+    failures: dict[str, deque] = defaultdict(deque)
+
+    # ------------------------------------------------------------ 共用工具
+    def get_db():
+        if "db" not in g:
+            g.db = db.connect(app.config["DATABASE"])
+        return g.db
+
+    @app.teardown_appcontext
+    def close_db(_exc):
+        conn = g.pop("db", None)
+        if conn is not None:
+            conn.close()
+
+    with app.app_context():
+        db.init_db(get_db())
+
+    @app.template_filter("dt")
+    def _dt(iso):
+        return clock.display(iso)
+
+    @app.context_processor
+    def inject_globals():
+        return {
+            "server_time": clock.now_iso(),
+            "election_title": db.get_setting(get_db(), "title"),
+            "csrf_token": csrf_token,
+        }
+
+    def csrf_token():
+        if "_csrf" not in session:
+            session["_csrf"] = secrets.token_hex(16)
+        return session["_csrf"]
+
+    @app.before_request
+    def check_csrf():
+        if request.method == "POST":
+            sent = request.form.get("_csrf", "")
+            if not sent or not hmac.compare_digest(sent, session.get("_csrf", "")):
+                abort(400, "表單已過期，請重新整理頁面")
+
+    def too_many_failures(ip: str) -> bool:
+        q = failures[ip]
+        while q and q[0] < time.monotonic() - WINDOW:
+            q.popleft()
+        return len(q) >= MAX_FAILS
+
+    def admin_required(view):
+        @wraps(view)
+        def wrapper(*args, **kwargs):
+            if not session.get("is_admin"):
+                return redirect(url_for("admin_login"))
+            return view(*args, **kwargs)
+        return wrapper
+
+    # ------------------------------------------------------------ 社員：登入
+    @app.get("/")
+    def index():
+        status = db.get_setting(get_db(), "status")
+        return render_template("login.html", status=status)
+
+    @app.post("/login")
+    def login():
+        ip = request.remote_addr or "?"
+        if too_many_failures(ip):
+            flash("登入失敗次數過多，請 5 分鐘後再試", "error")
+            return redirect(url_for("index"))
+
+        conn = get_db()
+        if db.get_setting(conn, "status") != "open":
+            flash("目前不在投票時間", "error")
+            return redirect(url_for("index"))
+
+        member = db.verify_member(conn, request.form.get("student_id", ""), request.form.get("code", ""))
+        if member is None:
+            failures[ip].append(time.monotonic())
+            flash("學號或投票碼錯誤", "error")
+            return redirect(url_for("index"))
+        if member["voted_at"]:
+            flash(f"你已於 {clock.display(member['voted_at'])} 完成投票，每人只能投一次", "error")
+            return redirect(url_for("index"))
+
+        session.clear()
+        session["voter"] = member["student_id"]
+        return redirect(url_for("vote"))
+
+    # ------------------------------------------------------------ 社員：投票
+    @app.get("/vote")
+    def vote():
+        sid = session.get("voter")
+        if not sid:
+            return redirect(url_for("index"))
+        conn = get_db()
+        member = db.get_member(conn, sid)
+        if member is None or member["voted_at"]:
+            session.clear()
+            return redirect(url_for("index"))
+        return render_template("vote.html", member=member, form=db.get_ballot_form(conn))
+
+    @app.post("/vote")
+    def submit_vote():
+        sid = session.get("voter")
+        if not sid:
+            return redirect(url_for("index"))
+        conn = get_db()
+
+        choices = {}
+        for p in db.get_ballot_form(conn):
+            raw = request.form.get(f"position_{p['id']}")
+            if raw is None:
+                flash(f"請完成「{p['title']}」的選擇（可選擇棄權）", "error")
+                return redirect(url_for("vote"))
+            choices[p["id"]] = None if raw == "abstain" else _to_int(raw)
+
+        try:
+            voted_at = db.cast_vote(conn, sid, choices)
+        except db.AlreadyVoted:
+            session.clear()
+            flash("你已經投過票了，每人只能投一次", "error")
+            return redirect(url_for("index"))
+        except db.ElectionNotOpen:
+            session.clear()
+            flash("投票已結束", "error")
+            return redirect(url_for("index"))
+        except db.InvalidBallot as e:
+            flash(str(e), "error")
+            return redirect(url_for("vote"))
+
+        # 投完立刻清掉登入狀態，下一位使用同一台裝置也看不到任何資訊
+        session.clear()
+        return render_template("done.html", voted_at=voted_at)
+
+    # ------------------------------------------------------------ 即時看板
+    @app.get("/board")
+    def board():
+        return render_template("board.html")
+
+    @app.get("/api/results")
+    def api_results():
+        resp = jsonify(db.tally(get_db()))
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/time")
+    def api_time():
+        return jsonify({"server_time": clock.now_iso()})
+
+    # ------------------------------------------------------------ 管理後台
+    @app.route("/admin/login", methods=["GET", "POST"])
+    def admin_login():
+        if request.method == "POST":
+            ip = request.remote_addr or "?"
+            pw = app.config["ADMIN_PASSWORD"]
+            if too_many_failures(ip):
+                flash("登入失敗次數過多，請 5 分鐘後再試", "error")
+            elif pw and hmac.compare_digest(request.form.get("password", ""), pw):
+                session.clear()
+                session["is_admin"] = True
+                return redirect(url_for("admin"))
+            else:
+                failures[ip].append(time.monotonic())
+                flash("密碼錯誤" if pw else "尚未設定 ADMIN_PASSWORD 環境變數", "error")
+        return render_template("admin_login.html")
+
+    @app.get("/admin/logout")
+    def admin_logout():
+        session.clear()
+        return redirect(url_for("index"))
+
+    @app.get("/admin")
+    @admin_required
+    def admin():
+        conn = get_db()
+        return render_template("admin.html", result=db.tally(conn), log=db.vote_log(conn))
+
+    @app.post("/admin/status")
+    @admin_required
+    def admin_status():
+        conn = get_db()
+        action = request.form.get("action")
+        if action == "open":
+            db.open_election(conn)
+            flash("投票已開始", "ok")
+        elif action == "close":
+            db.close_election(conn)
+            flash("投票已結束", "ok")
+        return redirect(url_for("admin"))
+
+    @app.get("/admin/vote_log.csv")
+    @admin_required
+    def admin_log_csv():
+        buf = io.StringIO()
+        buf.write("﻿")  # 讓 Excel 正確顯示中文
+        w = csv.writer(buf)
+        w.writerow(["學號", "姓名", "投票時間"])
+        for r in db.vote_log(get_db()):
+            w.writerow([r["student_id"], r["name"], clock.display(r["voted_at"]) or "未投票"])
+        return Response(
+            buf.getvalue(),
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=vote_log.csv"},
+        )
+
+    @app.get("/admin/results.csv")
+    @admin_required
+    def admin_results_csv():
+        res = db.tally(get_db())
+        buf = io.StringIO()
+        buf.write("﻿")
+        w = csv.writer(buf)
+        w.writerow(["職位", "候選人", "票數"])
+        for p in res["positions"]:
+            for c in p["candidates"]:
+                w.writerow([p["title"], c["name"], c["votes"]])
+            w.writerow([p["title"], "（棄權）", p["abstain"]])
+        return Response(
+            buf.getvalue(),
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=results.csv"},
+        )
+
+    return app
+
+
+def _to_int(raw: str):
+    try:
+        return int(raw)
+    except ValueError:
+        return -1  # 交給 cast_vote 判定為不合法

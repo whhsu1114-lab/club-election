@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}即時開票看板 – {{ election_title }}{% endblock %}
+{% block body_class %}board-page{% endblock %}
+{% block content %}
+<section class="board-head">
+  <h1>即時開票看板</h1>
+  <div class="status-pill" id="status">連線中…</div>
+</section>
+
+<section class="stats">
+  <div class="stat"><div class="stat-num" id="voted">–</div><div class="stat-label">已投票人數</div></div>
+  <div class="stat"><div class="stat-num" id="total">–</div><div class="stat-label">社員總數</div></div>
+  <div class="stat"><div class="stat-num" id="turnout">–</div><div class="stat-label">投票率</div></div>
+</section>
+<div class="turnout-bar"><div id="turnout-fill"></div></div>
+<p class="warn" id="consistency" hidden>⚠ 已投票人數與選票數不一致，請管理員檢查</p>
+
+<section id="positions" class="positions"></section>
+<p class="muted small" id="updated"></p>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='board.js') }}"></script>
+{% endblock %}

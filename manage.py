@@ -1,0 +1,136 @@
+"""
+管理指令（在命令列執行）
+
+    python manage.py init                              建立資料庫
+    python manage.py title "第 12 屆幹部選舉"            設定選舉名稱
+    python manage.py import-members members.csv        匯入社員名冊，產生投票碼 → codes.csv
+    python manage.py import-candidates candidates.csv  匯入職位與候選人
+    python manage.py reset-code 410012345              補發某位社員的投票碼
+    python manage.py status                            查看投票概況
+    python manage.py demo                              建立示範資料（測試用）
+
+資料庫位置由環境變數 ELECTION_DB 決定，預設為 election.db
+"""
+import argparse
+import csv
+import os
+import sys
+
+from election import db
+
+DB_PATH = os.environ.get("ELECTION_DB", "election.db")
+
+
+def get_conn():
+    conn = db.connect(DB_PATH)
+    db.init_db(conn)
+    return conn
+
+
+def cmd_init(_args):
+    get_conn()
+    print(f"資料庫已建立：{DB_PATH}")
+
+
+def cmd_title(args):
+    db.set_setting(get_conn(), "title", args.title)
+    print(f"選舉名稱已設定為：{args.title}")
+
+
+def cmd_import_members(args):
+    """members.csv 欄位：student_id,name（第一列為標題）"""
+    conn = get_conn()
+    rows = []
+    with open(args.csv, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            sid, name = r["student_id"].strip(), r["name"].strip()
+            if not sid:
+                continue
+            if db.get_member(conn, sid):
+                print(f"略過（已存在）：{sid} {name}")
+                continue
+            rows.append((sid, name, db.add_member(conn, sid, name)))
+
+    with open(args.out, "a", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        if f.tell() == 0:
+            w.writerow(["student_id", "name", "code"])
+        w.writerows(rows)
+    print(f"已匯入 {len(rows)} 位社員，投票碼寫入 {args.out}")
+    print("⚠ 投票碼只會出現這一次，請妥善發放後刪除此檔案。")
+
+
+def cmd_import_candidates(args):
+    """candidates.csv 欄位：position,name,intro（同一職位的候選人寫在多列）"""
+    conn = get_conn()
+    pos_ids = {r["title"]: r["id"] for r in conn.execute("SELECT id, title FROM positions")}
+    n = 0
+    with open(args.csv, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            pos = r["position"].strip()
+            if pos not in pos_ids:
+                pos_ids[pos] = db.add_position(conn, pos, sort_order=len(pos_ids))
+            db.add_candidate(conn, pos_ids[pos], r["name"].strip(), (r.get("intro") or "").strip())
+            n += 1
+    print(f"已匯入 {len(pos_ids)} 個職位、{n} 位候選人")
+
+
+def cmd_reset_code(args):
+    try:
+        code = db.reset_code(get_conn(), args.student_id)
+    except KeyError:
+        sys.exit(f"找不到學號 {args.student_id}")
+    print(f"{args.student_id} 的新投票碼：{code}")
+
+
+def cmd_status(_args):
+    r = db.tally(get_conn())
+    print(f"{r['title']}｜狀態：{r['status']}")
+    print(f"已投票 {r['voted']}/{r['total_members']}（{r['turnout']}%），選票 {r['ballots']} 張",
+          "✓" if r["consistent"] else "⚠ 不一致")
+    for p in r["positions"]:
+        print(f"\n【{p['title']}】")
+        for c in p["candidates"]:
+            print(f"  {c['name']:<10}{c['votes']:>5}")
+        print(f"  {'棄權':<10}{p['abstain']:>5}")
+
+
+def cmd_demo(_args):
+    conn = get_conn()
+    if conn.execute("SELECT COUNT(*) FROM positions").fetchone()[0]:
+        sys.exit("資料庫已有資料，請先刪除 election.db 或改用其他 ELECTION_DB")
+    p1 = db.add_position(conn, "社長", 0)
+    db.add_candidate(conn, p1, "王小明", "資工二｜辦好每一次社課")
+    db.add_candidate(conn, p1, "李美華", "電機三｜擴大校際交流")
+    p2 = db.add_position(conn, "副社長", 1)
+    db.add_candidate(conn, p2, "陳志豪", "資工一")
+    db.add_candidate(conn, p2, "林怡君", "企管二")
+    p3 = db.add_position(conn, "總務", 2)
+    db.add_candidate(conn, p3, "張家瑋", "會計二")
+
+    with open("demo_codes.csv", "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["student_id", "name", "code"])
+        for i in range(1, 11):
+            sid, name = f"S{i:03d}", f"測試社員{i}"
+            w.writerow([sid, name, db.add_member(conn, sid, name)])
+    print("示範資料已建立：3 個職位、10 位社員（S001–S010），投票碼見 demo_codes.csv")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="社團幹部選舉系統 管理指令")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init").set_defaults(func=cmd_init)
+    p = sub.add_parser("title"); p.add_argument("title"); p.set_defaults(func=cmd_title)
+    p = sub.add_parser("import-members"); p.add_argument("csv")
+    p.add_argument("--out", default="codes.csv"); p.set_defaults(func=cmd_import_members)
+    p = sub.add_parser("import-candidates"); p.add_argument("csv"); p.set_defaults(func=cmd_import_candidates)
+    p = sub.add_parser("reset-code"); p.add_argument("student_id"); p.set_defaults(func=cmd_reset_code)
+    sub.add_parser("status").set_defaults(func=cmd_status)
+    sub.add_parser("demo").set_defaults(func=cmd_demo)
+    args = ap.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,14 @@
+# 資料庫與投票碼絕對不能上傳到 GitHub
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+codes.csv
+demo_codes.csv
+.env
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <h1>選票</h1>
+  <p class="muted">{{ member.name }}（{{ member.student_id }}）你好，每個職位請選一位候選人或選擇棄權。送出後無法修改。</p>
+
+  <form method="post" action="{{ url_for('submit_vote') }}" id="ballot">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    {% for p in form %}
+      <fieldset class="position">
+        <legend>{{ p.title }}</legend>
+        {% for c in p.candidates %}
+          <label class="choice">
+            <input type="radio" name="position_{{ p.id }}" value="{{ c.id }}" required>
+            <span class="cand-name">{{ c.name }}</span>
+            {% if c.intro %}<span class="cand-intro">{{ c.intro }}</span>{% endif %}
+          </label>
+        {% endfor %}
+        <label class="choice abstain">
+          <input type="radio" name="position_{{ p.id }}" value="abstain" required>
+          <span class="cand-name">棄權</span>
+        </label>
+      </fieldset>
+    {% else %}
+      <p class="notice">尚未設定任何職位與候選人。</p>
+    {% endfor %}
+    <button type="submit" class="btn primary big">確認送出選票</button>
+  </form>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.getElementById('ballot').addEventListener('submit', function (e) {
+    if (!confirm('確定送出？送出後無法修改。')) { e.preventDefault(); return; }
+    this.querySelector('button[type=submit]').disabled = true;  // 防止連點
+  });
+</script>
+{% endblock %}

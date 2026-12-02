@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card narrow center">
+  <div class="big-check">✓</div>
+  <h1>投票完成</h1>
+  <p>系統已於 <strong>{{ voted_at | dt }}</strong> 收到你的選票。</p>
+  <p class="privacy">你的選票已匿名存放，系統無法得知這張票是誰投的。</p>
+  <a class="btn" href="{{ url_for('index') }}">回首頁</a>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+  // 公用投票機：10 秒後自動回到登入頁
+  setTimeout(function () { location.href = "{{ url_for('index') }}"; }, 10000);
+</script>
+{% endblock %}
