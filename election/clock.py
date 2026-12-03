@@ -1,4 +1,6 @@
 """系統時鐘：所有時間一律以伺服器時間（台灣時間 UTC+8）為準，避免各裝置時間不一致。"""
+from __future__ import annotations  # 讓 Python 3.7 也能使用新式型別標註
+
 from datetime import datetime, timedelta, timezone
 
 try:

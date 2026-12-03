@@ -1,4 +1,6 @@
 """資料庫存取層：投票的核心邏輯（無記名、防重複投票）都在這裡。"""
+from __future__ import annotations  # 讓 Python 3.7 也能使用新式型別標註
+
 import secrets
 import sqlite3
 from pathlib import Path
@@ -48,8 +50,7 @@ def get_setting(conn, key: str) -> str:
 
 def set_setting(conn, key: str, value: str) -> None:
     conn.execute(
-        "INSERT INTO settings (key, value) VALUES (?, ?) "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
         (key, value),
     )
 

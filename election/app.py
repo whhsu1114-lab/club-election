@@ -1,4 +1,6 @@
 """Flask 網頁介面：社員投票、即時看板、管理後台。"""
+from __future__ import annotations  # 讓 Python 3.7 也能使用新式型別標註
+
 import csv
 import hmac
 import io
