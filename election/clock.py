@@ -1,7 +1,6 @@
 """系統時鐘：所有時間一律以伺服器時間（台灣時間 UTC+8）為準，避免各裝置時間不一致。"""
-from __future__ import annotations  # 讓 Python 3.7 也能使用新式型別標註
-
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 try:
     from zoneinfo import ZoneInfo
@@ -20,8 +19,10 @@ def now_iso() -> str:
     return now().isoformat(timespec="milliseconds")
 
 
-def display(iso: str | None) -> str:
+def display(iso: Optional[str]) -> str:
     """把 ISO 時間轉成好讀的格式：2026-12-02 22:01:05"""
     if not iso:
         return ""
-    return datetime.fromisoformat(iso).astimezone(TZ).strftime("%Y-%m-%d %H:%M:%S")
+    # 時間一律以 "2026-12-02T22:01:05.123+08:00" 格式儲存（台灣時間），
+    # 直接取前 19 個字即可；不用 datetime.fromisoformat，因為 Python 3.6 沒有
+    return iso[:19].replace("T", " ")

@@ -210,8 +210,8 @@ def test_board_page_loads(setup):
 def test_voted_at_recorded_in_taipei_time(setup):
     s = setup
     voted_at = db.cast_vote(s["conn"], "A1", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
-    dt = datetime.fromisoformat(voted_at)
-    assert dt.utcoffset().total_seconds() == 8 * 3600
+    assert voted_at.endswith("+08:00")
+    datetime.strptime(voted_at[:23], "%Y-%m-%dT%H:%M:%S.%f")
     assert db.get_member(s["conn"], "A1")["voted_at"] == voted_at
 
 

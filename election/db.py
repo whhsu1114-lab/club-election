@@ -1,9 +1,8 @@
 """資料庫存取層：投票的核心邏輯（無記名、防重複投票）都在這裡。"""
-from __future__ import annotations  # 讓 Python 3.7 也能使用新式型別標註
-
 import secrets
 import sqlite3
 from pathlib import Path
+from typing import Dict, List, Optional
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -71,7 +70,7 @@ def generate_code() -> str:
     return "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
 
 
-def add_member(conn, student_id: str, name: str, code: str | None = None) -> str:
+def add_member(conn, student_id: str, name: str, code: Optional[str] = None) -> str:
     """新增社員並回傳投票碼（明碼只在這裡出現一次，資料庫只存雜湊）。"""
     code = code or generate_code()
     conn.execute(
@@ -125,7 +124,7 @@ def add_candidate(conn, position_id: int, name: str, intro: str = "") -> int:
     return cur.lastrowid
 
 
-def get_ballot_form(conn) -> list[dict]:
+def get_ballot_form(conn) -> List[dict]:
     """回傳 [{id, title, candidates:[{id,name,intro}]}]，給投票頁面使用。"""
     positions = conn.execute(
         "SELECT id, title FROM positions ORDER BY sort_order, id"
@@ -141,7 +140,7 @@ def get_ballot_form(conn) -> list[dict]:
 
 
 # ---------------------------------------------------------------- 投票（核心）
-def cast_vote(conn, student_id: str, choices: dict[int, int | None]) -> str:
+def cast_vote(conn, student_id: str, choices: Dict[int, Optional[int]]) -> str:
     """
     投票。choices = {職位ID: 候選人ID 或 None(棄權)}，必須涵蓋每個職位。
 
@@ -233,7 +232,7 @@ def tally(conn) -> dict:
     }
 
 
-def vote_log(conn) -> list[sqlite3.Row]:
+def vote_log(conn) -> List[sqlite3.Row]:
     """投票時間紀錄：誰在何時投票（不含投給誰）。"""
     return conn.execute(
         "SELECT student_id, name, voted_at FROM members "

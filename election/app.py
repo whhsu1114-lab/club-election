@@ -1,6 +1,4 @@
 """Flask 網頁介面：社員投票、即時看板、管理後台。"""
-from __future__ import annotations  # 讓 Python 3.7 也能使用新式型別標註
-
 import csv
 import hmac
 import io
@@ -9,6 +7,7 @@ import secrets
 import time
 from collections import defaultdict, deque
 from functools import wraps
+from typing import Optional
 
 from flask import (
     Flask, Response, abort, flash, g, jsonify, redirect, render_template,
@@ -22,7 +21,7 @@ MAX_FAILS = 10
 WINDOW = 300
 
 
-def create_app(config: dict | None = None) -> Flask:
+def create_app(config: Optional[dict] = None) -> Flask:
     app = Flask(__name__)
     app.config.update(
         DATABASE=os.environ.get("ELECTION_DB", "election.db"),
@@ -34,7 +33,7 @@ def create_app(config: dict | None = None) -> Flask:
     if config:
         app.config.update(config)
 
-    failures: dict[str, deque] = defaultdict(deque)
+    failures = defaultdict(deque)  # IP -> 失敗時間
 
     # ------------------------------------------------------------ 共用工具
     def get_db():

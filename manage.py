@@ -119,7 +119,8 @@ def cmd_demo(_args):
 
 def main():
     ap = argparse.ArgumentParser(description="社團幹部選舉系統 管理指令")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd")
+    sub.required = True  # Python 3.6 不支援 required= 參數
     sub.add_parser("init").set_defaults(func=cmd_init)
     p = sub.add_parser("title"); p.add_argument("title"); p.set_defaults(func=cmd_title)
     p = sub.add_parser("import-members"); p.add_argument("csv")
