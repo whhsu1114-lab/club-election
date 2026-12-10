@@ -100,7 +100,7 @@ def test_secret_key_survives_restart(setup):
         for ck in c.cookie_jar:
             c2.cookie_jar.set_cookie(ck)
     r = c2.post("/admin/reissue", data={"student_id": "A1", "_csrf": token}, follow_redirects=True)
-    assert "新投票碼" in r.get_data(as_text=True)
+    assert "new-code-value" in r.get_data(as_text=True)
 
 
 # ---------------------------------------------------------------- 2. 無記名
@@ -285,6 +285,7 @@ def test_checkin_page(setup):
     r = c.post("/admin/checkin", data={"student_id": "A2", "_csrf": csrf(c, "/admin/checkin")},
                follow_redirects=True)
     assert "簽到完成" in r.get_data(as_text=True)
+    assert re.search(r'class="new-code-value">([A-Z0-9]{8})<', r.get_data(as_text=True))
     assert db.get_member(s["conn"], "A2")["checked_in_at"]
     r = c.post("/admin/checkin", data={"student_id": "NOPE", "_csrf": csrf(c, "/admin/checkin")},
                follow_redirects=True)
@@ -616,3 +617,53 @@ def test_reads_big5_file_saved_by_excel(setup):
     code = db.reset_code(s["conn"], "A1")
     codes = _read_codes(s)
     assert codes["A1"] == code and codes["A2"] == "OLD"
+
+
+
+# ---------------------------------------------------------------- 新功能 7：簽到時直接產生投票碼
+def _admin(s):
+    c = s["app"].test_client()
+    c.post("/admin/login", data={"password": "admin123", "_csrf": csrf(c, "/admin/login")})
+    return c
+
+
+def _checkin(c, sid):
+    r = c.post("/admin/checkin", data={"student_id": sid, "_csrf": csrf(c, "/admin/checkin")},
+               follow_redirects=True)
+    m = re.search(r'class="new-code-value">([A-Z0-9]{8})<', r.get_data(as_text=True))
+    return (m.group(1) if m else None), r.get_data(as_text=True)
+
+
+def test_checkin_generates_working_code(setup):
+    s = setup
+    db.set_setting(s["conn"], "require_checkin", "1")
+    code, html = _checkin(_admin(s), "A1")
+    assert code and "簽到完成，投票碼" in html
+    assert db.verify_member(s["conn"], "A1", s["codes"]["A1"]) is None     # 原本預設的投票碼作廢
+    assert codesfile_codes(s)["A1"] == code                                 # Excel 檔同步更新
+    v = s["app"].test_client()
+    login(v, "A1", code)
+    r = v.post("/vote", data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
+                              "_csrf": csrf(v, "/vote")})
+    assert "投票完成" in r.get_data(as_text=True)
+
+
+def test_checkin_again_gives_new_code(setup):
+    s = setup
+    c = _admin(s)
+    first, _ = _checkin(c, "A2")
+    second, html = _checkin(c, "A2")
+    assert second and second != first and "重新簽到" in html
+    assert db.verify_member(s["conn"], "A2", first) is None
+    assert db.verify_member(s["conn"], "A2", second) is not None
+
+
+def test_checkin_after_voting_gives_no_code(setup):
+    s = setup
+    db.cast_vote(s["conn"], "A3", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
+    code, html = _checkin(_admin(s), "A3")
+    assert code is None and "投過票" in html
+
+
+def codesfile_codes(s):
+    return _read_codes(s)

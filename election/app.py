@@ -341,18 +341,27 @@ def create_app(config: Optional[dict] = None) -> Flask:
     @app.route("/admin/checkin", methods=["GET", "POST"])
     @admin_required
     def admin_checkin():
-        """簽到處使用：核對學生證後輸入學號完成簽到。"""
+        """
+        簽到處使用：核對學生證後輸入學號簽到，系統當場產生這位社員的投票碼並顯示在畫面上。
+        原本預設的投票碼同時作廢，所以不需要事先發放投票碼，也不用打開 Excel 查。
+        """
         conn = get_db()
         if request.method == "POST":
             sid = request.form.get("student_id", "").strip()
             member = db.get_member(conn, sid)
             if member is None:
                 flash(f"名冊裡沒有學號 {sid}，請確認是否為社員", "error")
-            elif member["checked_in_at"]:
-                flash(f"{member['name']}（{sid}）已於 {clock.display(member['checked_in_at'])} 簽到過", "error")
+            elif member["voted_at"]:
+                flash(f"{member['name']}（{sid}）已於 {clock.display(member['voted_at'])} 投過票，不需要投票碼", "error")
             else:
-                t = db.check_in(conn, sid)
-                flash(f"✓ {member['name']}（{sid}）簽到完成 {clock.display(t)}", "ok")
+                again = bool(member["checked_in_at"])
+                db.check_in(conn, sid)
+                code = db.reset_code(conn, sid)
+                session["new_code"] = {
+                    "student_id": member["student_id"], "name": member["name"], "code": code,
+                    "kind": "重新簽到" if again else "簽到完成",
+                    "file": os.path.basename(codesfile.LAST["path"]) if codesfile.LAST["ok"] else "",
+                }
             return redirect(url_for("admin_checkin"))
         expired = conn.execute(
             "SELECT student_id, name, code_expired_at FROM members "
@@ -379,7 +388,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
             flash(f"{member['name']}（{sid}）已經投過票，不需要補發", "error")
         else:
             code = db.reset_code(conn, sid)
-            session["new_code"] = {"student_id": sid, "name": member["name"], "code": code,
+            session["new_code"] = {"student_id": sid, "name": member["name"], "code": code, "kind": "補發完成",
                                    "file": os.path.basename(codesfile.LAST["path"]) if codesfile.LAST["ok"] else ""}
         return redirect(url_for("admin_checkin"))
 

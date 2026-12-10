@@ -5,29 +5,32 @@
     <h1>現場簽到</h1>
     <a href="{{ url_for('admin') }}">回後台</a>
   </div>
-  {% if not result.require_checkin %}
-    <p class="notice">目前「需要現場簽到」是關閉的，社員不簽到也能投票。要開啟請到後台設定。</p>
+
+  {% if new_code %}
+    <div class="new-code">
+      <div>✓ {{ new_code.name }}（{{ new_code.student_id }}）{{ new_code.kind }}，投票碼：</div>
+      <div class="new-code-value">{{ new_code.code }}</div>
+      <div class="small">請抄給本人。{% if new_code.kind == '重新簽到' %}之前的投票碼已經失效。{% endif %}
+        {% if new_code.file %}已自動更新到 {{ new_code.file }}。{% endif %}</div>
+    </div>
   {% endif %}
-  <p class="muted">請先核對社員的<strong>學生證</strong>與本人相符，再輸入學號簽到。</p>
+
+  {% if not result.require_checkin %}
+    <p class="notice">建議到後台開啟「需要現場簽到」，這樣只有在這裡簽到、拿到投票碼的人才能投票。</p>
+  {% endif %}
+  <p class="muted">請先核對社員的<strong>學生證</strong>與本人相符，再輸入學號。按下簽到後，系統會<strong>直接產生這位社員的投票碼</strong>。</p>
   <form method="post" autocomplete="off">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <label>學號 <input name="student_id" required autofocus></label>
-    <button class="btn primary big" type="submit">簽到</button>
+    <button class="btn primary big" type="submit">簽到並產生投票碼</button>
   </form>
   <p>已簽到 {{ result.checked_in }} / {{ result.total_members }} 人，已投票 {{ result.voted }} 人</p>
 </section>
 
 <section class="card narrow">
   <h2>補發投票碼</h2>
-  {% if new_code %}
-    <div class="new-code">
-      <div>{{ new_code.name }}（{{ new_code.student_id }}）的新投票碼</div>
-      <div class="new-code-value">{{ new_code.code }}</div>
-      <div class="small">請抄給本人，舊的投票碼已經失效。
-        {% if new_code.file %}已自動更新到 {{ new_code.file }}。{% endif %}</div>
-    </div>
-  {% endif %}
-  <p class="muted small">登入後逾時未投票、或忘記投票碼的社員，<strong>核對學生證後</strong>在這裡補發。</p>
+  <p class="muted small">登入後逾時未投票、或忘記投票碼的社員，<strong>核對學生證後</strong>在上面重新輸入學號簽到，
+     或在這裡補發，都會產生新的投票碼（舊的失效）。</p>
   <form method="post" action="{{ url_for('admin_reissue') }}" autocomplete="off"
         onsubmit="return confirm('確定已核對學生證，要補發新的投票碼？');">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
