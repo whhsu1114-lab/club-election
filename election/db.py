@@ -33,6 +33,10 @@ class NotCheckedIn(Exception):
     """尚未完成現場簽到"""
 
 
+class LoginExpired(Exception):
+    """登入後超過投票時限仍未投票，投票碼已作廢"""
+
+
 def connect(path: str) -> sqlite3.Connection:
     # isolation_level=None → 自己用 BEGIN / COMMIT 控制交易
     conn = sqlite3.connect(path, isolation_level=None, timeout=10)
@@ -46,8 +50,9 @@ def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA.read_text(encoding="utf-8"))
     # 舊版資料庫升級：補上後來新增的欄位
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(members)")}
-    if "checked_in_at" not in cols:
-        conn.execute("ALTER TABLE members ADD COLUMN checked_in_at TEXT")
+    for col in ("checked_in_at", "login_at", "code_expired_at"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE members ADD COLUMN {col} TEXT")
 
 
 # ---------------------------------------------------------------- 設定 / 狀態 / 倒數
@@ -87,6 +92,42 @@ def extend_election(conn, minutes: float) -> None:
 def close_election(conn) -> None:
     set_setting(conn, "status", "closed")
     set_setting(conn, "closed_at", clock.now_iso())
+    invalidate_all_codes(conn)
+
+
+def invalidate_all_codes(conn) -> None:
+    """
+    投票結束時把所有人的投票碼作廢，避免舊投票碼被留到下一輪（例如同票重投）或下一次選舉使用。
+    要再開放投票前，必須先用 regenerate_all_codes 產生新的投票碼並重新發放。
+    """
+    dead = generate_password_hash(secrets.token_hex(16))  # 沒有人知道的隨機值
+    conn.execute("UPDATE members SET code_hash = ?, login_at = NULL", (dead,))
+    set_setting(conn, "codes_invalidated_at", clock.now_iso())
+
+
+def regenerate_all_codes(conn) -> List[tuple]:
+    """替全部社員產生新的投票碼，回傳 [(學號, 姓名, 新投票碼)]。明碼只會在這裡出現一次。"""
+    rows = conn.execute("SELECT student_id, name FROM members ORDER BY student_id").fetchall()
+    result = []
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for r in rows:
+            code = generate_code()
+            conn.execute(
+                "UPDATE members SET code_hash = ?, code_expired_at = NULL, login_at = NULL WHERE student_id = ?",
+                (generate_password_hash(code), r["student_id"]),
+            )
+            result.append((r["student_id"], r["name"], code))
+        set_setting(conn, "codes_invalidated_at", "")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return result
+
+
+def codes_invalidated(conn) -> bool:
+    return bool(get_setting(conn, "codes_invalidated_at"))
 
 
 def current_status(conn) -> str:
@@ -100,12 +141,68 @@ def current_status(conn) -> str:
     if status == "open" and ends_at and clock.now_iso() >= ends_at:
         set_setting(conn, "status", "closed")
         set_setting(conn, "closed_at", ends_at)
+        invalidate_all_codes(conn)
         return "closed"
     return status
 
 
 def require_checkin(conn) -> bool:
     return get_setting(conn, "require_checkin") == "1"
+
+
+# ---------------------------------------------------------------- 個人投票時限
+def vote_time_limit(conn) -> float:
+    """登入後必須在幾分鐘內完成投票（0 = 不限制）。"""
+    try:
+        return float(get_setting(conn, "vote_time_limit") or 0)
+    except ValueError:
+        return 0.0
+
+
+def login_deadline(conn, login_at: Optional[str]) -> str:
+    """此次登入的投票期限（ISO 字串）；不限制時回傳空字串。"""
+    limit = vote_time_limit(conn)
+    if not login_at or limit <= 0:
+        return ""
+    dt = datetime.strptime(login_at[:23], "%Y-%m-%dT%H:%M:%S.%f").replace(tzinfo=clock.TZ)
+    return (dt + timedelta(minutes=limit)).isoformat(timespec="milliseconds")
+
+
+def start_login(conn, student_id: str) -> str:
+    """
+    記錄登入時間，開始計算個人投票時限。
+    已經在時限內登入過（例如換一台裝置再登入）就沿用原本的登入時間，不會重新計時。
+    """
+    expire_stale_logins(conn)
+    row = get_member(conn, student_id)
+    if row["login_at"]:
+        return row["login_at"]
+    t = clock.now_iso()
+    conn.execute("UPDATE members SET login_at = ? WHERE student_id = ?", (t, student_id))
+    return t
+
+
+def expire_stale_logins(conn) -> int:
+    """
+    把「登入後超過時限仍未投票」的社員的投票碼作廢（換成一組沒人知道的隨機值），
+    並記錄作廢時間。之後必須由工作人員核對身分後補發新的投票碼。
+    回傳本次作廢的人數。
+    """
+    limit = vote_time_limit(conn)
+    if limit <= 0:
+        return 0
+    cutoff = (clock.now() - timedelta(minutes=limit)).isoformat(timespec="milliseconds")
+    cur = conn.execute(
+        "UPDATE members SET code_hash = ?, code_expired_at = ?, login_at = NULL "
+        "WHERE voted_at IS NULL AND login_at IS NOT NULL AND login_at <= ?",
+        (generate_password_hash(secrets.token_hex(16)), clock.now_iso(), cutoff),
+    )
+    return cur.rowcount
+
+
+def login_expired(conn, login_at: Optional[str]) -> bool:
+    deadline = login_deadline(conn, login_at)
+    return bool(deadline) and clock.now_iso() >= deadline
 
 
 # ---------------------------------------------------------------- 社員 / 身分驗證
@@ -126,8 +223,8 @@ def add_member(conn, student_id: str, name: str, code: Optional[str] = None) -> 
 def reset_code(conn, student_id: str) -> str:
     code = generate_code()
     cur = conn.execute(
-        "UPDATE members SET code_hash = ? WHERE student_id = ?",
-        (generate_password_hash(code), student_id),
+        "UPDATE members SET code_hash = ?, code_expired_at = NULL, login_at = NULL WHERE student_id = ?",
+        (generate_password_hash(code), student_id.strip()),
     )
     if cur.rowcount == 0:
         raise KeyError(student_id)
@@ -137,7 +234,8 @@ def reset_code(conn, student_id: str) -> str:
 def verify_member(conn, student_id: str, code: str):
     """身分驗證：學號 + 投票碼都正確才回傳社員資料，否則回傳 None。"""
     row = conn.execute(
-        "SELECT student_id, name, code_hash, voted_at, checked_in_at FROM members WHERE student_id = ?",
+        "SELECT student_id, name, code_hash, voted_at, checked_in_at, login_at, code_expired_at "
+        "FROM members WHERE student_id = ?",
         (student_id.strip(),),
     ).fetchone()
     # 學號不存在時也跑一次雜湊比對，避免用回應時間猜出哪些學號存在
@@ -147,7 +245,8 @@ def verify_member(conn, student_id: str, code: str):
 
 def get_member(conn, student_id: str):
     return conn.execute(
-        "SELECT student_id, name, voted_at, checked_in_at FROM members WHERE student_id = ?",
+        "SELECT student_id, name, voted_at, checked_in_at, login_at, code_expired_at "
+        "FROM members WHERE student_id = ?",
         (student_id.strip(),),
     ).fetchone()
 
@@ -233,10 +332,11 @@ def cast_vote(conn, student_id: str, choices: Dict[int, Optional[int]]) -> str:
         if current_status(conn) != "open":  # 包含倒數時間已到的情況
             raise ElectionNotOpen()
 
-        if require_checkin(conn):
-            row = get_member(conn, student_id)
-            if row is None or not row["checked_in_at"]:
-                raise NotCheckedIn()
+        row = get_member(conn, student_id)
+        if require_checkin(conn) and (row is None or not row["checked_in_at"]):
+            raise NotCheckedIn()
+        if row is not None and (row["code_expired_at"] or login_expired(conn, row["login_at"])):
+            raise LoginExpired()
 
         cur = conn.execute(
             "UPDATE members SET voted_at = ? WHERE student_id = ? AND voted_at IS NULL",
@@ -350,6 +450,7 @@ def tally(conn) -> dict:
         "closed_at": get_setting(conn, "closed_at"),
         "ends_at": get_setting(conn, "ends_at") if status == "open" else "",
         "require_checkin": require_checkin(conn),
+        "codes_invalidated": codes_invalidated(conn),
         "total_members": total,
         "checked_in": checked_in,
         "voted": voted,

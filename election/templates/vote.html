@@ -1,7 +1,13 @@
 {% extends "base.html" %}
 {% block content %}
+{% if deadline %}
+<div class="personal-timer" id="personal-timer" data-deadline="{{ deadline }}">
+  ⏱ 請在 <strong id="personal-left">--:--</strong> 內完成投票
+  <div class="small">超過 {{ '%g' % limit }} 分鐘未送出，會自動登出，投票碼也會作廢，需要到簽到處重新補發</div>
+</div>
+{% endif %}
 <div class="countdown countdown-banner" hidden>
-  ⏱ 投票剩餘時間 <strong class="countdown-value">--:--</strong>　請在時間內送出選票
+  全體投票截止剩餘 <strong class="countdown-value">--:--</strong>
 </div>
 <div class="flash flash-error" id="time-up" hidden>投票時間已到，無法再送出選票。</div>
 
@@ -45,6 +51,26 @@
     document.getElementById('time-up').hidden = false;
   }
   document.addEventListener('voting-ended', timeUp);
+
+  // 個人投票時限倒數：時間到自動跳回登入頁（伺服器端也會檢查，改裝置時間沒有用）
+  (function () {
+    var box = document.getElementById('personal-timer');
+    if (!box) return;
+    var deadline = new Date(box.dataset.deadline).getTime();
+    var out = document.getElementById('personal-left');
+    function pad(n) { return String(n).padStart(2, '0'); }
+    var timer = setInterval(function () {
+      var left = deadline - (window.serverNow ? window.serverNow().getTime() : Date.now());
+      var sec = Math.max(0, Math.ceil(left / 1000));
+      out.textContent = pad(Math.floor(sec / 60)) + ':' + pad(sec % 60);
+      box.classList.toggle('urgent', sec <= 60);
+      if (left <= 0) {
+        clearInterval(timer);
+        ballot.querySelector('button[type=submit]').disabled = true;
+        location.href = "{{ url_for('vote_timeout') }}";
+      }
+    }, 250);
+  })();
   document.addEventListener('status-changed', function (e) { if (e.detail !== 'open') timeUp(); });
 </script>
 {% endblock %}

@@ -360,3 +360,154 @@ def test_empty_position_not_on_ballot_but_in_results(setup):
     pr = {p["title"]: p for p in res["positions"]}
     assert pr["社長"]["winner"] == "甲"
     assert pr["公關"]["no_candidates"] and pr["公關"]["winner"] == "乙" and pr["公關"]["substitute"]
+
+
+# ---------------------------------------------------------------- 新功能 4：個人投票時限
+def _age_login(conn, sid, minutes):
+    """把某人的登入時間往前調，模擬已經過了幾分鐘。"""
+    from datetime import timedelta
+    t = (db.clock.now() - timedelta(minutes=minutes)).isoformat(timespec="milliseconds")
+    conn.execute("UPDATE members SET login_at = ? WHERE student_id = ?", (t, sid))
+    return t
+
+
+def _vote_form(s, c):
+    return {f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"], "_csrf": csrf(c, "/vote")}
+
+
+def test_default_limit_is_5_minutes_and_shown(setup):
+    s = setup
+    assert db.vote_time_limit(s["conn"]) == 5
+    c = s["app"].test_client()
+    html = login(c, "A1", s["codes"]["A1"]).get_data(as_text=True)
+    assert "personal-timer" in html and "超過 5 分鐘未送出" in html
+    login_at = db.get_member(s["conn"], "A1")["login_at"]
+    assert db.login_deadline(s["conn"], login_at) > login_at
+
+
+def test_timeout_kicks_out_and_invalidates_code(setup):
+    s = setup
+    c = s["app"].test_client()
+    login(c, "A1", s["codes"]["A1"])
+    form = _vote_form(s, c)
+    with c.session_transaction() as sess:
+        sess["login_at"] = _age_login(s["conn"], "A1", 6)   # 已經過了 6 分鐘
+
+    r = c.post("/vote", data=form, follow_redirects=True)
+    html = r.get_data(as_text=True)
+    assert "投票碼已作廢" in html and "選票" not in html.split("<main")[1].split("</h1>")[0]
+    m = db.get_member(s["conn"], "A1")
+    assert m["voted_at"] is None and m["code_expired_at"] and m["login_at"] is None
+    assert db.tally(s["conn"])["ballots"] == 0
+
+    # 舊的投票碼不能再登入
+    r = login(s["app"].test_client(), "A1", s["codes"]["A1"])
+    assert "投票碼已作廢" in r.get_data(as_text=True)
+
+
+def test_timeout_page_redirects(setup):
+    s = setup
+    c = s["app"].test_client()
+    login(c, "A1", s["codes"]["A1"])
+    assert c.get("/vote/timeout").headers["Location"].endswith("/vote")   # 還沒逾時
+    with c.session_transaction() as sess:
+        sess["login_at"] = _age_login(s["conn"], "A1", 5.1)
+    r = c.get("/vote/timeout", follow_redirects=True)
+    assert "投票碼已作廢" in r.get_data(as_text=True)
+
+
+def test_sweep_expires_codes_of_people_who_left(setup):
+    """登入後直接關掉瀏覽器離開，時間到也會被作廢。"""
+    s = setup
+    login(s["app"].test_client(), "A2", s["codes"]["A2"])
+    _age_login(s["conn"], "A2", 10)
+    s["app"].test_client().get("/board")          # 任何人連線都會觸發檢查
+    assert db.get_member(s["conn"], "A2")["code_expired_at"]
+
+
+def test_relogin_does_not_reset_timer(setup):
+    s = setup
+    login(s["app"].test_client(), "A1", s["codes"]["A1"])
+    first = _age_login(s["conn"], "A1", 3)
+    login(s["app"].test_client(), "A1", s["codes"]["A1"])    # 換裝置再登入
+    assert db.get_member(s["conn"], "A1")["login_at"] == first
+
+
+def test_reissue_code_lets_voter_vote_again(setup):
+    s = setup
+    c = s["app"].test_client()
+    login(c, "A1", s["codes"]["A1"])
+    _age_login(s["conn"], "A1", 6)
+    db.expire_stale_logins(s["conn"])
+
+    admin = s["app"].test_client()
+    admin.post("/admin/login", data={"password": "admin123", "_csrf": csrf(admin, "/admin/login")})
+    html = admin.get("/admin/checkin").get_data(as_text=True)
+    assert "逾時待補發" in html and "A1" in html
+    r = admin.post("/admin/reissue", data={"student_id": "A1", "_csrf": csrf(admin, "/admin/checkin")},
+                   follow_redirects=True)
+    new_code = re.search(r'class="new-code-value">([A-Z0-9]{8})<', r.get_data(as_text=True)).group(1)
+    assert new_code != s["codes"]["A1"]
+
+    v = s["app"].test_client()
+    login(v, "A1", new_code)
+    r = v.post("/vote", data=_vote_form(s, v))
+    assert "投票完成" in r.get_data(as_text=True)
+
+
+def test_cast_vote_rejects_expired_login(setup):
+    s = setup
+    login(s["app"].test_client(), "A3", s["codes"]["A3"])
+    _age_login(s["conn"], "A3", 7)
+    with pytest.raises(db.LoginExpired):
+        db.cast_vote(s["conn"], "A3", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
+
+
+def test_limit_zero_means_unlimited(setup):
+    s = setup
+    db.set_setting(s["conn"], "vote_time_limit", "0")
+    c = s["app"].test_client()
+    login(c, "A1", s["codes"]["A1"])
+    form = _vote_form(s, c)
+    with c.session_transaction() as sess:
+        sess["login_at"] = _age_login(s["conn"], "A1", 60)
+    assert "投票完成" in c.post("/vote", data=form).get_data(as_text=True)
+
+
+# ---------------------------------------------------------------- 新功能 5：投票結束全部投票碼作廢
+def test_close_invalidates_all_codes(setup):
+    s = setup
+    db.close_election(s["conn"])
+    db.open_election(s["conn"])          # 就算再開放投票，舊投票碼也不能用
+    for sid, code in s["codes"].items():
+        assert db.verify_member(s["conn"], sid, code) is None
+    r = login(s["app"].test_client(), "A1", s["codes"]["A1"])
+    assert "學號或投票碼錯誤" in r.get_data(as_text=True)
+
+
+def test_auto_close_invalidates_all_codes(setup):
+    s = setup
+    db.open_election(s["conn"], minutes=30)
+    db.set_setting(s["conn"], "ends_at", "2000-01-01T00:00:00.000+08:00")
+    assert db.current_status(s["conn"]) == "closed"
+    assert db.codes_invalidated(s["conn"])
+    assert db.verify_member(s["conn"], "A2", s["codes"]["A2"]) is None
+
+
+def test_regenerate_codes_via_admin(setup):
+    s = setup
+    db.close_election(s["conn"])
+    c = s["app"].test_client()
+    c.post("/admin/login", data={"password": "admin123", "_csrf": csrf(c, "/admin/login")})
+    html = c.get("/admin").get_data(as_text=True)
+    assert "全部社員的投票碼已自動作廢" in html
+    r = c.post("/admin/new_codes", data={"_csrf": csrf(c, "/admin")})
+    assert r.headers["Content-Disposition"].startswith("attachment; filename=codes_")
+    lines = r.get_data(as_text=True).lstrip("﻿").strip().splitlines()[1:]
+    new = {l.split(",")[0]: l.split(",")[2] for l in lines}
+    assert set(new) == {"A1", "A2", "A3"}
+    assert not db.codes_invalidated(s["conn"])
+    db.open_election(s["conn"])
+    v = s["app"].test_client()
+    assert "選票" in login(v, "A1", new["A1"]).get_data(as_text=True)
+    assert "已自動作廢" not in c.get("/admin").get_data(as_text=True)

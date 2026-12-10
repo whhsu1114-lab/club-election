@@ -10,7 +10,9 @@ CREATE TABLE IF NOT EXISTS members (
     name         TEXT NOT NULL,
     code_hash    TEXT NOT NULL,          -- 投票碼的雜湊值（不存明碼）
     voted_at     TEXT,                   -- 投票時間 (ISO 8601, Asia/Taipei)；NULL = 尚未投票
-    checked_in_at TEXT                   -- 現場簽到時間；NULL = 尚未簽到
+    checked_in_at TEXT,                  -- 現場簽到時間；NULL = 尚未簽到
+    login_at     TEXT,                   -- 此次登入時間（計算個人投票時限用）
+    code_expired_at TEXT                 -- 投票碼因逾時被作廢的時間；補發新碼後清空
 );
 
 -- 選舉職位，例如 社長、副社長
@@ -56,3 +58,5 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('opened_at', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('closed_at', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ends_at', '');          -- 投票截止時間（倒數用）；空白 = 不限時
 INSERT OR IGNORE INTO settings (key, value) VALUES ('require_checkin', '0'); -- 1 = 必須先現場簽到才能投票
+INSERT OR IGNORE INTO settings (key, value) VALUES ('vote_time_limit', '5'); -- 登入後幾分鐘內要投完；0 = 不限
+INSERT OR IGNORE INTO settings (key, value) VALUES ('codes_invalidated_at', ''); -- 投票結束時全部投票碼作廢的時間；產生新碼後清空

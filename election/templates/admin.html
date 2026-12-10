@@ -13,6 +13,18 @@
     {% else %}<strong>尚未開始</strong>{% endif %}
   </p>
 
+  {% if result.codes_invalidated %}
+    <div class="notice codes-notice">
+      <strong>投票結束時，全部社員的投票碼已自動作廢。</strong>
+      如果要再開放投票（例如同票重投），請先產生新的投票碼並重新發給社員，否則沒有人能登入。
+      <form method="post" action="{{ url_for('admin_new_codes') }}"
+            onsubmit="return confirm('確定要替全部社員產生新的投票碼？會直接下載 CSV，裡面的投票碼只會出現這一次。');">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <button class="btn primary">產生全部新投票碼（下載 CSV）</button>
+      </form>
+    </div>
+  {% endif %}
+
   {% if result.status != 'open' %}
     <form method="post" action="{{ url_for('admin_status') }}" class="inline-form"
           onsubmit="return confirm('確定開始投票？');">
@@ -57,6 +69,15 @@
       <p><strong>未開啟現場簽到</strong>：只要有學號和投票碼就能投票。投票碼外流的話，別人可以冒名投票。</p>
       <button class="btn primary" name="action" value="checkin_on">開啟簽到要求（建議）</button>
     {% endif %}
+  </form>
+  <form method="post" action="{{ url_for('admin_status') }}" class="inline-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="set_limit">
+    <label class="inline">個人投票時限：登入後
+      <input type="number" name="vote_time_limit" value="{{ '%g' % vote_time_limit }}" min="0" step="1" class="short"> 分鐘內要投完
+    </label>
+    <button class="btn">儲存</button>
+    <span class="muted small">逾時會自動登出並作廢投票碼，需在簽到處補發；填 0 = 不限</span>
   </form>
   <p class="muted small">已簽到 {{ result.checked_in }} 人。社員登入時若顯示「已投過票」但本人沒投，代表投票碼外流，請記錄下來並向選委會報告。</p>
 </section>

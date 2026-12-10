@@ -16,6 +16,8 @@ from flask import (
 
 from . import clock, db
 
+TIMEOUT_MSG = "你登入後沒有在時限內完成投票，投票碼已作廢。請到簽到處出示學生證，由工作人員補發新的投票碼"
+
 # 登入失敗限制：同一 IP 在 WINDOW 秒內最多失敗 MAX_FAILS 次
 MAX_FAILS = 10
 WINDOW = 300
@@ -72,6 +74,12 @@ def create_app(config: Optional[dict] = None) -> Flask:
         return session["_csrf"]
 
     @app.before_request
+    def sweep_expired_logins():
+        # 每次有人連線時，順便把「登入逾時未投票」的投票碼作廢
+        if request.endpoint != "static":
+            db.expire_stale_logins(get_db())
+
+    @app.before_request
     def check_csrf():
         if request.method == "POST":
             sent = request.form.get("_csrf", "")
@@ -110,10 +118,15 @@ def create_app(config: Optional[dict] = None) -> Flask:
             flash("目前不在投票時間", "error")
             return redirect(url_for("index"))
 
-        member = db.verify_member(conn, request.form.get("student_id", ""), request.form.get("code", ""))
+        sid_input = request.form.get("student_id", "")
+        member = db.verify_member(conn, sid_input, request.form.get("code", ""))
         if member is None:
             failures[ip].append(time.monotonic())
-            flash("學號或投票碼錯誤", "error")
+            m = db.get_member(conn, sid_input)
+            if m is not None and m["code_expired_at"] and not m["voted_at"]:
+                flash(TIMEOUT_MSG, "error")
+            else:
+                flash("學號或投票碼錯誤", "error")
             return redirect(url_for("index"))
         if member["voted_at"]:
             flash(f"你已於 {clock.display(member['voted_at'])} 完成投票，每人只能投一次。"
@@ -125,27 +138,64 @@ def create_app(config: Optional[dict] = None) -> Flask:
 
         session.clear()
         session["voter"] = member["student_id"]
+        session["login_at"] = db.start_login(conn, member["student_id"])
         return redirect(url_for("vote"))
+
+    def active_voter(conn):
+        """
+        取得目前登入中的社員；登入已逾時、投票碼已被作廢或已投過票，就回傳 (None, 原因)。
+        """
+        sid = session.get("voter")
+        if not sid:
+            return None, "none"
+        member = db.get_member(conn, sid)
+        if member is None:
+            return None, "none"
+        if member["voted_at"]:
+            return None, "voted"
+        if (member["code_expired_at"] or member["login_at"] != session.get("login_at")
+                or db.login_expired(conn, member["login_at"])):
+            db.expire_stale_logins(conn)
+            return None, "timeout"
+        return member, ""
+
+    def kick(reason):
+        session.clear()
+        if reason == "timeout":
+            flash(TIMEOUT_MSG, "error")
+        elif reason == "voted":
+            flash("你已經投過票了，每人只能投一次", "error")
+        return redirect(url_for("index"))
 
     # ------------------------------------------------------------ 社員：投票
     @app.get("/vote")
     def vote():
-        sid = session.get("voter")
-        if not sid:
-            return redirect(url_for("index"))
         conn = get_db()
-        member = db.get_member(conn, sid)
-        if member is None or member["voted_at"]:
-            session.clear()
-            return redirect(url_for("index"))
-        return render_template("vote.html", member=member, form=db.get_ballot_form(conn))
+        member, reason = active_voter(conn)
+        if member is None:
+            return kick(reason)
+        return render_template(
+            "vote.html", member=member, form=db.get_ballot_form(conn),
+            deadline=db.login_deadline(conn, member["login_at"]),
+            limit=db.vote_time_limit(conn),
+        )
+
+    @app.get("/vote/timeout")
+    def vote_timeout():
+        """投票頁倒數到 0 時，瀏覽器會自動跳到這裡。"""
+        conn = get_db()
+        member, reason = active_voter(conn)
+        if member is not None:  # 其實還沒逾時（例如裝置時間不準），回投票頁
+            return redirect(url_for("vote"))
+        return kick(reason)
 
     @app.post("/vote")
     def submit_vote():
-        sid = session.get("voter")
-        if not sid:
-            return redirect(url_for("index"))
         conn = get_db()
+        member, reason = active_voter(conn)
+        if member is None:
+            return kick(reason)
+        sid = member["student_id"]
 
         choices = {}
         for p in db.get_ballot_form(conn):
@@ -165,6 +215,9 @@ def create_app(config: Optional[dict] = None) -> Flask:
             session.clear()
             flash("投票時間已結束，這張票沒有被計入", "error")
             return redirect(url_for("index"))
+        except db.LoginExpired:
+            db.expire_stale_logins(conn)
+            return kick("timeout")
         except db.NotCheckedIn:
             session.clear()
             flash("請先到現場簽到處出示學生證完成簽到，再登入投票", "error")
@@ -230,7 +283,8 @@ def create_app(config: Optional[dict] = None) -> Flask:
     @admin_required
     def admin():
         conn = get_db()
-        return render_template("admin.html", result=db.tally(conn), log=db.vote_log(conn))
+        return render_template("admin.html", result=db.tally(conn), log=db.vote_log(conn),
+                               vote_time_limit=db.vote_time_limit(conn))
 
     @app.post("/admin/status")
     @admin_required
@@ -255,6 +309,11 @@ def create_app(config: Optional[dict] = None) -> Flask:
         elif action == "checkin_off":
             db.set_setting(conn, "require_checkin", "0")
             flash("已關閉現場簽到要求", "ok")
+        elif action == "set_limit":
+            minutes = _to_float(request.form.get("vote_time_limit", ""))
+            if minutes is not None and minutes >= 0:
+                db.set_setting(conn, "vote_time_limit", f"{minutes:g}")
+                flash(f"個人投票時限已設為 {minutes:g} 分鐘" if minutes else "已取消個人投票時限", "ok")
         return redirect(url_for("admin"))
 
     @app.route("/admin/checkin", methods=["GET", "POST"])
@@ -273,11 +332,50 @@ def create_app(config: Optional[dict] = None) -> Flask:
                 t = db.check_in(conn, sid)
                 flash(f"✓ {member['name']}（{sid}）簽到完成 {clock.display(t)}", "ok")
             return redirect(url_for("admin_checkin"))
+        expired = conn.execute(
+            "SELECT student_id, name, code_expired_at FROM members "
+            "WHERE code_expired_at IS NOT NULL AND voted_at IS NULL ORDER BY code_expired_at DESC"
+        ).fetchall()
         recent = conn.execute(
             "SELECT student_id, name, checked_in_at, voted_at FROM members "
             "WHERE checked_in_at IS NOT NULL ORDER BY checked_in_at DESC LIMIT 15"
         ).fetchall()
-        return render_template("checkin.html", recent=recent, result=db.tally(conn))
+        return render_template("checkin.html", recent=recent, expired=expired,
+                               new_code=session.pop("new_code", None), result=db.tally(conn))
+
+    @app.post("/admin/reissue")
+    @admin_required
+    def admin_reissue():
+        """補發投票碼：核對學生證後產生新的投票碼，舊的立即失效。"""
+        conn = get_db()
+        sid = request.form.get("student_id", "").strip()
+        member = db.get_member(conn, sid)
+        if member is None:
+            flash(f"名冊裡沒有學號 {sid}", "error")
+        elif member["voted_at"]:
+            flash(f"{member['name']}（{sid}）已經投過票，不需要補發", "error")
+        else:
+            code = db.reset_code(conn, sid)
+            session["new_code"] = {"student_id": sid, "name": member["name"], "code": code}
+        return redirect(url_for("admin_checkin"))
+
+    @app.post("/admin/new_codes")
+    @admin_required
+    def admin_new_codes():
+        """替全部社員重新產生投票碼，直接下載 CSV（只會出現這一次）。"""
+        rows = db.regenerate_all_codes(get_db())
+        buf = io.StringIO()
+        buf.write("\ufeff")
+        w = csv.writer(buf)
+        w.writerow(["student_id", "name", "code"])
+        w.writerows(rows)
+        stamp = clock.now().strftime("%Y%m%d_%H%M")
+        return Response(
+            buf.getvalue(),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=codes_{stamp}.csv",
+                     "Cache-Control": "no-store"},
+        )
 
     @app.get("/admin/vote_log.csv")
     @admin_required

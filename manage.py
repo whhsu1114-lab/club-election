@@ -6,6 +6,7 @@
     python manage.py import-members members.csv        匯入社員名冊，產生投票碼 → codes.csv
     python manage.py import-candidates candidates.csv  匯入職位與候選人
     python manage.py reset-code 410012345              補發某位社員的投票碼
+    python manage.py new-codes                         替全部社員重新產生投票碼（投票結束後舊碼會作廢）
     python manage.py status                            查看投票概況
     python manage.py demo                              建立示範資料（測試用）
 
@@ -86,6 +87,19 @@ def cmd_reset_code(args):
     print(f"{args.student_id} 的新投票碼：{code}")
 
 
+def cmd_new_codes(args):
+    """替全部社員重新產生投票碼（投票結束後投票碼會自動作廢，要再投票就需要這個）"""
+    from election import clock
+    rows = db.regenerate_all_codes(get_conn())
+    out = args.out or f"codes_{clock.now().strftime('%Y%m%d_%H%M')}.csv"
+    with open(out, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["student_id", "name", "code"])
+        w.writerows(rows)
+    print(f"已替 {len(rows)} 位社員產生新投票碼，寫入 {out}（舊的投票碼全部失效）")
+    print("⚠ 投票碼只會出現這一次，請妥善發放後刪除此檔案。")
+
+
 def cmd_status(_args):
     r = db.tally(get_conn())
     print(f"{r['title']}｜狀態：{r['status']}")
@@ -142,6 +156,7 @@ def main():
     p.add_argument("--out", default="codes.csv"); p.set_defaults(func=cmd_import_members)
     p = sub.add_parser("import-candidates"); p.add_argument("csv"); p.set_defaults(func=cmd_import_candidates)
     p = sub.add_parser("reset-code"); p.add_argument("student_id"); p.set_defaults(func=cmd_reset_code)
+    p = sub.add_parser("new-codes"); p.add_argument("--out"); p.set_defaults(func=cmd_new_codes)
     sub.add_parser("status").set_defaults(func=cmd_status)
     sub.add_parser("demo").set_defaults(func=cmd_demo)
     args = ap.parse_args()
