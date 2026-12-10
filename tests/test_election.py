@@ -231,3 +231,132 @@ def test_admin_wrong_password(setup):
     r = c.post("/admin/login", data={"password": "nope", "_csrf": csrf(c, "/admin/login")})
     assert "密碼錯誤" in r.get_data(as_text=True)
     assert c.get("/admin").status_code == 302
+
+
+# ---------------------------------------------------------------- 新功能 1：現場簽到（防冒名）
+def test_checkin_required_blocks_login_and_vote(setup):
+    s = setup
+    db.set_setting(s["conn"], "require_checkin", "1")
+    c = s["app"].test_client()
+    r = login(c, "A1", s["codes"]["A1"])
+    assert "請先到現場簽到處" in r.get_data(as_text=True)
+    with pytest.raises(db.NotCheckedIn):
+        db.cast_vote(s["conn"], "A1", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
+    assert db.get_member(s["conn"], "A1")["voted_at"] is None
+
+    db.check_in(s["conn"], "A1")
+    r = login(c, "A1", s["codes"]["A1"])
+    assert "選票" in r.get_data(as_text=True)
+
+
+def test_checkin_page(setup):
+    s = setup
+    c = s["app"].test_client()
+    c.post("/admin/login", data={"password": "admin123", "_csrf": csrf(c, "/admin/login")})
+    r = c.post("/admin/checkin", data={"student_id": "A2", "_csrf": csrf(c, "/admin/checkin")},
+               follow_redirects=True)
+    assert "簽到完成" in r.get_data(as_text=True)
+    assert db.get_member(s["conn"], "A2")["checked_in_at"]
+    r = c.post("/admin/checkin", data={"student_id": "NOPE", "_csrf": csrf(c, "/admin/checkin")},
+               follow_redirects=True)
+    assert "名冊裡沒有學號" in r.get_data(as_text=True)
+
+
+def test_old_database_is_upgraded(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    old = sqlite3.connect(path)
+    old.execute("CREATE TABLE members (student_id TEXT PRIMARY KEY, name TEXT NOT NULL, "
+                "code_hash TEXT NOT NULL, voted_at TEXT)")
+    old.commit(); old.close()
+    conn = db.connect(path)
+    db.init_db(conn)
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(members)")}
+    assert "checked_in_at" in cols
+
+
+# ---------------------------------------------------------------- 新功能 3：倒數 / 自動截止
+def test_deadline_auto_closes(setup):
+    s = setup
+    db.open_election(s["conn"], minutes=30)
+    assert db.current_status(s["conn"]) == "open"
+    db.set_setting(s["conn"], "ends_at", "2000-01-01T00:00:00.000+08:00")  # 模擬時間已到
+    with pytest.raises(db.ElectionNotOpen):
+        db.cast_vote(s["conn"], "A1", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
+    assert db.current_status(s["conn"]) == "closed"
+    assert db.get_member(s["conn"], "A1")["voted_at"] is None
+    assert s["app"].test_client().get("/api/status").get_json()["status"] == "closed"
+
+
+def test_extend_deadline(setup):
+    s = setup
+    db.open_election(s["conn"], minutes=1)
+    before = db.get_setting(s["conn"], "ends_at")
+    db.extend_election(s["conn"], 5)
+    after = db.get_setting(s["conn"], "ends_at")
+    assert after > before
+    data = s["app"].test_client().get("/api/status").get_json()
+    assert data["status"] == "open" and data["ends_at"] == after
+
+
+def test_admin_open_with_minutes(setup):
+    s = setup
+    db.close_election(s["conn"])
+    c = s["app"].test_client()
+    c.post("/admin/login", data={"password": "admin123", "_csrf": csrf(c, "/admin/login")})
+    c.post("/admin/status", data={"action": "open", "minutes": "15", "_csrf": csrf(c, "/admin")})
+    assert db.current_status(s["conn"]) == "open"
+    assert db.get_setting(s["conn"], "ends_at") > db.clock.now_iso()
+    assert "投票剩餘" in c.get("/").get_data(as_text=True)
+
+
+# ---------------------------------------------------------------- 新功能 2：當選 / 遞補
+def _pos(title, *cands):
+    cs = sorted([{"name": n, "votes": v} for n, v in cands], key=lambda c: -c["votes"])
+    return {"title": title, "candidates": cs}
+
+
+def test_substitution_fills_vacancy_with_top_loser():
+    ps = [_pos("社長", ("甲", 30), ("乙", 25)),
+          _pos("副社長", ("丙", 20), ("丁", 28)),
+          _pos("公關"),                      # 無人參選
+          _pos("美宣")]                      # 無人參選
+    db._decide_results(ps)
+    assert (ps[0]["result"], ps[0]["winner"]) == ("elected", "甲")
+    assert ps[1]["winner"] == "丁"
+    # 落選者：乙 25 票、丙 20 票 → 公關先由乙遞補，美宣由丙遞補
+    assert (ps[2]["winner"], ps[2]["substitute"], ps[2]["substitute_from"]) == ("乙", True, "社長")
+    assert (ps[3]["winner"], ps[3]["substitute_from"]) == ("丙", "副社長")
+
+
+def test_substitution_tie_and_no_votes():
+    ps = [_pos("社長", ("甲", 10), ("乙", 10)),   # 同票 → 不自動決定，也不列入遞補
+          _pos("總務", ("丙", 0)),                 # 無人得票 → 視為空缺
+          _pos("副社長", ("丁", 8), ("戊", 3)),
+          _pos("公關")]
+    db._decide_results(ps)
+    assert ps[0]["result"] == "tie" and ps[0]["winner"] is None
+    assert (ps[1]["winner"], ps[1]["substitute"]) == ("戊", True)  # 唯一可遞補的人
+    assert ps[3]["result"] == "vacant"                              # 沒人可遞補 → 從缺
+
+
+def test_elected_person_not_used_as_substitute():
+    ps = [_pos("社長", ("甲", 10), ("乙", 9)),
+          _pos("副社長", ("乙", 12)),     # 乙在副社長當選，就不能再遞補
+          _pos("公關")]
+    db._decide_results(ps)
+    assert ps[1]["winner"] == "乙"
+    assert ps[2]["result"] == "vacant"
+
+
+def test_empty_position_not_on_ballot_but_in_results(setup):
+    s = setup
+    empty = db.add_position(s["conn"], "公關", 9)
+    assert empty not in [p["id"] for p in db.get_ballot_form(s["conn"])]
+    db.cast_vote(s["conn"], "A1", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
+    db.cast_vote(s["conn"], "A2", {s["p1"]: s["c2"], s["p2"]: s["c3"]})
+    db.cast_vote(s["conn"], "A3", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
+    res = db.tally(s["conn"])
+    pr = {p["title"]: p for p in res["positions"]}
+    assert pr["社長"]["winner"] == "甲"
+    assert pr["公關"]["no_candidates"] and pr["公關"]["winner"] == "乙" and pr["公關"]["substitute"]

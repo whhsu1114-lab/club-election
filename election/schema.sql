@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS members (
     student_id   TEXT PRIMARY KEY,
     name         TEXT NOT NULL,
     code_hash    TEXT NOT NULL,          -- 投票碼的雜湊值（不存明碼）
-    voted_at     TEXT                    -- 投票時間 (ISO 8601, Asia/Taipei)；NULL = 尚未投票
+    voted_at     TEXT,                   -- 投票時間 (ISO 8601, Asia/Taipei)；NULL = 尚未投票
+    checked_in_at TEXT                   -- 現場簽到時間；NULL = 尚未簽到
 );
 
 -- 選舉職位，例如 社長、副社長
@@ -53,3 +54,5 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('status', 'pending');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('title', '社團幹部選舉');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('opened_at', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('closed_at', '');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('ends_at', '');          -- 投票截止時間（倒數用）；空白 = 不限時
+INSERT OR IGNORE INTO settings (key, value) VALUES ('require_checkin', '0'); -- 1 = 必須先現場簽到才能投票

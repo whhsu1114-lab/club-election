@@ -10,8 +10,21 @@
     });
   }
 
+  function resultLine(p, closed) {
+    var prefix = closed ? '' : '暫定 ';
+    if (p.result === 'elected' && p.substitute) {
+      return '<div class="result sub">' + prefix + '遞補：' + esc(p.winner) +
+        ' <small>（原參選' + esc(p.substitute_from) + '，' + p.substitute_votes + ' 票）</small></div>';
+    }
+    if (p.result === 'elected') return '<div class="result win">' + (closed ? '🏆 當選：' : '目前領先：') + esc(p.winner) + '</div>';
+    if (p.result === 'tie') return '<div class="result tie">最高票同票</div>';
+    return '<div class="result tie">從缺</div>';
+  }
+
   function render(d) {
     if (window.syncServerClock) window.syncServerClock(d.server_time);
+    if (window.updateCountdown) window.updateCountdown(d.status, d.ends_at);
+    var closed = d.status === 'closed';
 
     var pill = $('status');
     pill.textContent = STATUS[d.status] || d.status;
@@ -25,17 +38,25 @@
 
     var html = d.positions.map(function (p) {
       var max = Math.max(1, d.ballots);
-      var rows = p.candidates.map(function (c) {
-        var pct = d.ballots ? Math.round(c.votes / d.ballots * 1000) / 10 : 0;
-        return '<div class="bar-row' + (c.leading ? ' leading' : '') + '">' +
-          '<div class="bar-name">' + esc(c.name) + (c.leading && d.status === 'closed' ? ' 🏆' : '') + '</div>' +
-          '<div class="bar-track"><div class="bar-fill" style="width:' + (c.votes / max * 100) + '%"></div></div>' +
-          '<div class="bar-num">' + c.votes + ' <small>(' + pct + '%)</small></div></div>';
-      }).join('');
-      rows += '<div class="bar-row abstain"><div class="bar-name">棄權</div>' +
-        '<div class="bar-track"><div class="bar-fill" style="width:' + (p.abstain / max * 100) + '%"></div></div>' +
-        '<div class="bar-num">' + p.abstain + '</div></div>';
-      return '<div class="position-card"><h2>' + esc(p.title) + '</h2>' + rows + '</div>';
+      var rows;
+      if (p.no_candidates) {
+        rows = '<div class="muted">此職位無人參選' + (closed ? '' : '，投票結束後由落選者遞補') + '</div>';
+      } else {
+        rows = p.candidates.map(function (c) {
+          var pct = d.ballots ? Math.round(c.votes / d.ballots * 1000) / 10 : 0;
+          var hi = closed ? c.elected : c.leading;
+          return '<div class="bar-row' + (hi ? ' leading' : '') + '">' +
+            '<div class="bar-name">' + esc(c.name) + '</div>' +
+            '<div class="bar-track"><div class="bar-fill" style="width:' + (c.votes / max * 100) + '%"></div></div>' +
+            '<div class="bar-num">' + c.votes + ' <small>(' + pct + '%)</small></div></div>';
+        }).join('');
+        rows += '<div class="bar-row abstain"><div class="bar-name">棄權</div>' +
+          '<div class="bar-track"><div class="bar-fill" style="width:' + (p.abstain / max * 100) + '%"></div></div>' +
+          '<div class="bar-num">' + p.abstain + '</div></div>';
+      }
+      var showResult = closed || (!p.no_candidates && p.result === 'elected');
+      return '<div class="position-card"><h2>' + esc(p.title) + '</h2>' + rows +
+        (showResult ? resultLine(p, closed) : '') + '</div>';
     }).join('');
     $('positions').innerHTML = html;
 

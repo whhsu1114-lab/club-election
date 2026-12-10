@@ -7,6 +7,9 @@
   {% elif status == 'closed' %}
     <p class="notice">投票已結束，感謝參與！<a href="{{ url_for('board') }}">查看開票結果</a></p>
   {% else %}
+    <div class="countdown countdown-banner" hidden>
+      ⏱ 投票剩餘時間 <strong class="countdown-value">--:--</strong>
+    </div>
     <p class="muted">請輸入學號與工作人員發給你的 8 碼投票碼。</p>
     <form method="post" action="{{ url_for('login') }}" autocomplete="off">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
@@ -19,6 +22,14 @@
       <button type="submit" class="btn primary">登入投票</button>
     </form>
   {% endif %}
-  <p class="privacy">🔒 本系統採無記名投票：系統只記錄「你是否已投票、何時投票」，不會記錄你投給誰。</p>
+  <p class="privacy">🔒 本系統採無記名投票：系統只記錄「你是否已投票、何時投票」，不會記錄你投給誰。<br>
+     請勿把投票碼告訴任何人。</p>
 </section>
+{% endblock %}
+{% block scripts %}
+<script>
+  // 時間到或狀態改變時重新整理，顯示「投票已結束」
+  document.addEventListener('voting-ended', function () { setTimeout(function () { location.reload(); }, 1500); });
+  document.addEventListener('status-changed', function () { location.reload(); });
+</script>
 {% endblock %}

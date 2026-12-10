@@ -1,6 +1,7 @@
-"""資料庫存取層：投票的核心邏輯（無記名、防重複投票）都在這裡。"""
+"""資料庫存取層：投票的核心邏輯（身分驗證、無記名、防重複投票、開票、遞補）都在這裡。"""
 import secrets
 import sqlite3
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -21,11 +22,15 @@ class AlreadyVoted(Exception):
 
 
 class ElectionNotOpen(Exception):
-    """選舉尚未開始或已經結束"""
+    """選舉尚未開始或已經結束（包含倒數時間已到）"""
 
 
 class InvalidBallot(Exception):
     """選票內容不合法（例如選了不屬於該職位的候選人）"""
+
+
+class NotCheckedIn(Exception):
+    """尚未完成現場簽到"""
 
 
 def connect(path: str) -> sqlite3.Connection:
@@ -39,9 +44,13 @@ def connect(path: str) -> sqlite3.Connection:
 
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA.read_text(encoding="utf-8"))
+    # 舊版資料庫升級：補上後來新增的欄位
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(members)")}
+    if "checked_in_at" not in cols:
+        conn.execute("ALTER TABLE members ADD COLUMN checked_in_at TEXT")
 
 
-# ---------------------------------------------------------------- 設定 / 狀態
+# ---------------------------------------------------------------- 設定 / 狀態 / 倒數
 def get_setting(conn, key: str) -> str:
     row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     return row["value"] if row else ""
@@ -54,15 +63,49 @@ def set_setting(conn, key: str, value: str) -> None:
     )
 
 
-def open_election(conn) -> None:
+def _iso_after(minutes: float) -> str:
+    return (clock.now() + timedelta(minutes=minutes)).isoformat(timespec="milliseconds")
+
+
+def open_election(conn, minutes: Optional[float] = None) -> None:
+    """開始投票。minutes = 投票時長（分鐘），None 表示不限時、由管理員手動結束。"""
     set_setting(conn, "status", "open")
     set_setting(conn, "opened_at", clock.now_iso())
     set_setting(conn, "closed_at", "")
+    set_setting(conn, "ends_at", _iso_after(minutes) if minutes else "")
+
+
+def extend_election(conn, minutes: float) -> None:
+    """延長投票時間（從原本的截止時間往後加；已過期則從現在開始算）。"""
+    ends_at = get_setting(conn, "ends_at")
+    base = max(ends_at, clock.now_iso()) if ends_at else clock.now_iso()
+    # base 是 ISO 字串，轉回時間再加
+    dt = datetime.strptime(base[:23], "%Y-%m-%dT%H:%M:%S.%f").replace(tzinfo=clock.TZ)
+    set_setting(conn, "ends_at", (dt + timedelta(minutes=minutes)).isoformat(timespec="milliseconds"))
 
 
 def close_election(conn) -> None:
     set_setting(conn, "status", "closed")
     set_setting(conn, "closed_at", clock.now_iso())
+
+
+def current_status(conn) -> str:
+    """
+    目前選舉狀態：pending / open / closed。
+    若倒數時間已到，自動把狀態改成 closed（截止時間以伺服器時鐘為準，不看使用者的裝置）。
+    所有時間都以相同格式的台灣時間字串儲存，所以可以直接比較字串大小。
+    """
+    status = get_setting(conn, "status")
+    ends_at = get_setting(conn, "ends_at")
+    if status == "open" and ends_at and clock.now_iso() >= ends_at:
+        set_setting(conn, "status", "closed")
+        set_setting(conn, "closed_at", ends_at)
+        return "closed"
+    return status
+
+
+def require_checkin(conn) -> bool:
+    return get_setting(conn, "require_checkin") == "1"
 
 
 # ---------------------------------------------------------------- 社員 / 身分驗證
@@ -94,7 +137,7 @@ def reset_code(conn, student_id: str) -> str:
 def verify_member(conn, student_id: str, code: str):
     """身分驗證：學號 + 投票碼都正確才回傳社員資料，否則回傳 None。"""
     row = conn.execute(
-        "SELECT student_id, name, code_hash, voted_at FROM members WHERE student_id = ?",
+        "SELECT student_id, name, code_hash, voted_at, checked_in_at FROM members WHERE student_id = ?",
         (student_id.strip(),),
     ).fetchone()
     # 學號不存在時也跑一次雜湊比對，避免用回應時間猜出哪些學號存在
@@ -104,8 +147,24 @@ def verify_member(conn, student_id: str, code: str):
 
 def get_member(conn, student_id: str):
     return conn.execute(
-        "SELECT student_id, name, voted_at FROM members WHERE student_id = ?", (student_id,)
+        "SELECT student_id, name, voted_at, checked_in_at FROM members WHERE student_id = ?",
+        (student_id.strip(),),
     ).fetchone()
+
+
+def check_in(conn, student_id: str) -> str:
+    """
+    現場簽到：工作人員核對學生證後登記。開啟「需要簽到」時，沒簽到的人無法登入投票，
+    所以就算投票碼外流，別人也無法在場外冒名投票。回傳簽到時間。
+    """
+    member = get_member(conn, student_id)
+    if member is None:
+        raise KeyError(student_id)
+    if member["checked_in_at"]:
+        return member["checked_in_at"]
+    t = clock.now_iso()
+    conn.execute("UPDATE members SET checked_in_at = ? WHERE student_id = ?", (t, member["student_id"]))
+    return t
 
 
 # ---------------------------------------------------------------- 職位 / 候選人
@@ -124,8 +183,8 @@ def add_candidate(conn, position_id: int, name: str, intro: str = "") -> int:
     return cur.lastrowid
 
 
-def get_ballot_form(conn) -> List[dict]:
-    """回傳 [{id, title, candidates:[{id,name,intro}]}]，給投票頁面使用。"""
+def get_positions(conn) -> List[dict]:
+    """所有職位（含無人參選的），[{id, title, candidates:[{id,name,intro}]}]"""
     positions = conn.execute(
         "SELECT id, title FROM positions ORDER BY sort_order, id"
     ).fetchall()
@@ -139,10 +198,15 @@ def get_ballot_form(conn) -> List[dict]:
     return result
 
 
+def get_ballot_form(conn) -> List[dict]:
+    """選票上要出現的職位：只列有候選人的職位（無人參選的職位之後由遞補產生）。"""
+    return [p for p in get_positions(conn) if p["candidates"]]
+
+
 # ---------------------------------------------------------------- 投票（核心）
 def cast_vote(conn, student_id: str, choices: Dict[int, Optional[int]]) -> str:
     """
-    投票。choices = {職位ID: 候選人ID 或 None(棄權)}，必須涵蓋每個職位。
+    投票。choices = {職位ID: 候選人ID 或 None(棄權)}，必須涵蓋選票上每個職位。
 
     防重複投票：在同一個「排他交易」裡
       1. 把社員標記為已投票（條件：voted_at IS NULL）
@@ -166,8 +230,13 @@ def cast_vote(conn, student_id: str, choices: Dict[int, Optional[int]]) -> str:
 
     conn.execute("BEGIN IMMEDIATE")  # 取得寫入鎖，序列化所有投票
     try:
-        if get_setting(conn, "status") != "open":
+        if current_status(conn) != "open":  # 包含倒數時間已到的情況
             raise ElectionNotOpen()
+
+        if require_checkin(conn):
+            row = get_member(conn, student_id)
+            if row is None or not row["checked_in_at"]:
+                raise NotCheckedIn()
 
         cur = conn.execute(
             "UPDATE members SET voted_at = ? WHERE student_id = ? AND voted_at IS NULL",
@@ -188,15 +257,69 @@ def cast_vote(conn, student_id: str, choices: Dict[int, Optional[int]]) -> str:
     return voted_at
 
 
-# ---------------------------------------------------------------- 開票 / 統計
+# ---------------------------------------------------------------- 開票 / 當選 / 遞補
+def _decide_results(positions: List[dict]) -> None:
+    """
+    計算各職位結果，直接寫進 positions 裡：
+      result = "elected"（當選）/ "tie"（最高票同票，需另行處理）/ "vacant"（無人參選或無人得票）
+      winner = 當選人姓名
+
+    遞補規則（無人當選的職位）：
+      1. 候補名單 = 其他職位「有得票但落選」的人，依得票數由高到低排序；
+         同票時，原本參選職位排序較前者優先。
+      2. 同票待處理職位的候選人、已經當選某職位的人，不列入候補。
+      3. 空缺職位依職位排序（例如 社長 → 副社長 → 總務）依序由候補名單第一位遞補，
+         每人最多遞補一個職位。
+    """
+    elected_names = set()
+    pool = []  # (votes, 職位順序, 姓名, 原職位)
+
+    for order, p in enumerate(positions):
+        cands = p["candidates"]
+        top = cands[0]["votes"] if cands else 0
+        tops = [c for c in cands if c["votes"] == top] if top > 0 else []
+        p["substitute"] = False
+        if len(tops) == 1:
+            p["result"], p["winner"] = "elected", tops[0]["name"]
+            elected_names.add(tops[0]["name"])
+        elif len(tops) > 1:
+            p["result"], p["winner"] = "tie", None
+        else:
+            p["result"], p["winner"] = "vacant", None
+        for c in cands:
+            c["elected"] = p["result"] == "elected" and c["name"] == p["winner"]
+
+    for order, p in enumerate(positions):
+        if p["result"] == "tie":
+            continue
+        for c in p["candidates"]:
+            if not c["elected"] and c["votes"] > 0:
+                pool.append((-c["votes"], order, c["name"], p["title"], c["votes"]))
+    pool.sort()
+
+    for p in positions:
+        if p["result"] != "vacant":
+            continue
+        while pool and pool[0][2] in elected_names:
+            pool.pop(0)
+        if not pool:
+            continue
+        _, _, name, from_title, votes = pool.pop(0)
+        p["result"], p["winner"], p["substitute"] = "elected", name, True
+        p["substitute_from"], p["substitute_votes"] = from_title, votes
+        elected_names.add(name)
+
+
 def tally(conn) -> dict:
-    """即時開票：回傳投票率與各職位得票。"""
+    """即時開票：回傳投票率、各職位得票、當選與遞補結果。"""
+    status = current_status(conn)
     total = conn.execute("SELECT COUNT(*) FROM members").fetchone()[0]
     voted = conn.execute("SELECT COUNT(*) FROM members WHERE voted_at IS NOT NULL").fetchone()[0]
+    checked_in = conn.execute("SELECT COUNT(*) FROM members WHERE checked_in_at IS NOT NULL").fetchone()[0]
     ballots = conn.execute("SELECT COUNT(*) FROM ballots").fetchone()[0]
 
     positions = []
-    for p in get_ballot_form(conn):
+    for p in get_positions(conn):
         counts = dict(
             conn.execute(
                 "SELECT candidate_id, COUNT(*) FROM ballot_items WHERE position_id = ? "
@@ -215,14 +338,20 @@ def tally(conn) -> dict:
         top = cands[0]["votes"] if cands else 0
         for c in cands:
             c["leading"] = top > 0 and c["votes"] == top
-        positions.append({"id": p["id"], "title": p["title"], "candidates": cands, "abstain": abstain})
+        positions.append({"id": p["id"], "title": p["title"], "candidates": cands,
+                          "abstain": abstain, "no_candidates": not cands})
+
+    _decide_results(positions)
 
     return {
         "title": get_setting(conn, "title"),
-        "status": get_setting(conn, "status"),
+        "status": status,
         "opened_at": get_setting(conn, "opened_at"),
         "closed_at": get_setting(conn, "closed_at"),
+        "ends_at": get_setting(conn, "ends_at") if status == "open" else "",
+        "require_checkin": require_checkin(conn),
         "total_members": total,
+        "checked_in": checked_in,
         "voted": voted,
         "ballots": ballots,
         "consistent": voted == ballots,  # 已投票人數必須等於選票數，否則代表資料異常
@@ -233,8 +362,8 @@ def tally(conn) -> dict:
 
 
 def vote_log(conn) -> List[sqlite3.Row]:
-    """投票時間紀錄：誰在何時投票（不含投給誰）。"""
+    """簽到與投票時間紀錄：誰在何時簽到、何時投票（不含投給誰）。"""
     return conn.execute(
-        "SELECT student_id, name, voted_at FROM members "
+        "SELECT student_id, name, checked_in_at, voted_at FROM members "
         "ORDER BY voted_at IS NULL, voted_at, student_id"
     ).fetchall()

@@ -61,7 +61,8 @@ def cmd_import_members(args):
 
 
 def cmd_import_candidates(args):
-    """candidates.csv 欄位：position,name,intro（同一職位的候選人寫在多列）"""
+    """candidates.csv 欄位：position,name,intro（同一職位的候選人寫在多列；
+    name 留空 = 這個職位無人參選，投票結束後由其他職位落選者遞補）"""
     conn = get_conn()
     pos_ids = {r["title"]: r["id"] for r in conn.execute("SELECT id, title FROM positions")}
     n = 0
@@ -70,8 +71,10 @@ def cmd_import_candidates(args):
             pos = r["position"].strip()
             if pos not in pos_ids:
                 pos_ids[pos] = db.add_position(conn, pos, sort_order=len(pos_ids))
-            db.add_candidate(conn, pos_ids[pos], r["name"].strip(), (r.get("intro") or "").strip())
-            n += 1
+            name = (r.get("name") or "").strip()
+            if name:
+                db.add_candidate(conn, pos_ids[pos], name, (r.get("intro") or "").strip())
+                n += 1
     print(f"已匯入 {len(pos_ids)} 個職位、{n} 位候選人")
 
 
@@ -89,10 +92,21 @@ def cmd_status(_args):
     print(f"已投票 {r['voted']}/{r['total_members']}（{r['turnout']}%），選票 {r['ballots']} 張",
           "✓" if r["consistent"] else "⚠ 不一致")
     for p in r["positions"]:
-        print(f"\n【{p['title']}】")
+        if p["substitute"]:
+            res = f"遞補：{p['winner']}（原參選{p['substitute_from']}）"
+        elif p["result"] == "elected":
+            res = f"當選：{p['winner']}"
+        elif p["result"] == "tie":
+            res = "最高票同票，需另行處理"
+        else:
+            res = "從缺"
+        print(f"\n【{p['title']}】{res}")
         for c in p["candidates"]:
             print(f"  {c['name']:<10}{c['votes']:>5}")
-        print(f"  {'棄權':<10}{p['abstain']:>5}")
+        if p["candidates"]:
+            print(f"  {'棄權':<10}{p['abstain']:>5}")
+        else:
+            print("  （無人參選）")
 
 
 def cmd_demo(_args):
@@ -107,6 +121,7 @@ def cmd_demo(_args):
     db.add_candidate(conn, p2, "林怡君", "企管二")
     p3 = db.add_position(conn, "總務", 2)
     db.add_candidate(conn, p3, "張家瑋", "會計二")
+    db.add_position(conn, "公關", 3)  # 無人參選 → 示範遞補
 
     with open("demo_codes.csv", "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
@@ -114,7 +129,7 @@ def cmd_demo(_args):
         for i in range(1, 11):
             sid, name = f"S{i:03d}", f"測試社員{i}"
             w.writerow([sid, name, db.add_member(conn, sid, name)])
-    print("示範資料已建立：3 個職位、10 位社員（S001–S010），投票碼見 demo_codes.csv")
+    print("示範資料已建立：4 個職位（公關無人參選）、10 位社員（S001-S010），投票碼見 demo_codes.csv")
 
 
 def main():

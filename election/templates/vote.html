@@ -1,5 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
+<div class="countdown countdown-banner" hidden>
+  ⏱ 投票剩餘時間 <strong class="countdown-value">--:--</strong>　請在時間內送出選票
+</div>
+<div class="flash flash-error" id="time-up" hidden>投票時間已到，無法再送出選票。</div>
+
 <section class="card">
   <h1>選票</h1>
   <p class="muted">{{ member.name }}（{{ member.student_id }}）你好，每個職位請選一位候選人或選擇棄權。送出後無法修改。</p>
@@ -30,9 +35,16 @@
 {% endblock %}
 {% block scripts %}
 <script>
-  document.getElementById('ballot').addEventListener('submit', function (e) {
+  var ballot = document.getElementById('ballot');
+  ballot.addEventListener('submit', function (e) {
     if (!confirm('確定送出？送出後無法修改。')) { e.preventDefault(); return; }
     this.querySelector('button[type=submit]').disabled = true;  // 防止連點
   });
+  function timeUp() {
+    ballot.querySelector('button[type=submit]').disabled = true;
+    document.getElementById('time-up').hidden = false;
+  }
+  document.addEventListener('voting-ended', timeUp);
+  document.addEventListener('status-changed', function (e) { if (e.detail !== 'open') timeUp(); });
 </script>
 {% endblock %}

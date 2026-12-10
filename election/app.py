@@ -56,9 +56,13 @@ def create_app(config: Optional[dict] = None) -> Flask:
 
     @app.context_processor
     def inject_globals():
+        conn = get_db()
+        status = db.current_status(conn)
         return {
             "server_time": clock.now_iso(),
-            "election_title": db.get_setting(get_db(), "title"),
+            "election_title": db.get_setting(conn, "title"),
+            "election_status": status,
+            "ends_at": db.get_setting(conn, "ends_at") if status == "open" else "",
             "csrf_token": csrf_token,
         }
 
@@ -91,7 +95,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
     # ------------------------------------------------------------ 社員：登入
     @app.get("/")
     def index():
-        status = db.get_setting(get_db(), "status")
+        status = db.current_status(get_db())
         return render_template("login.html", status=status)
 
     @app.post("/login")
@@ -102,7 +106,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
             return redirect(url_for("index"))
 
         conn = get_db()
-        if db.get_setting(conn, "status") != "open":
+        if db.current_status(conn) != "open":
             flash("目前不在投票時間", "error")
             return redirect(url_for("index"))
 
@@ -112,7 +116,11 @@ def create_app(config: Optional[dict] = None) -> Flask:
             flash("學號或投票碼錯誤", "error")
             return redirect(url_for("index"))
         if member["voted_at"]:
-            flash(f"你已於 {clock.display(member['voted_at'])} 完成投票，每人只能投一次", "error")
+            flash(f"你已於 {clock.display(member['voted_at'])} 完成投票，每人只能投一次。"
+                  "如果不是你本人投的，請立刻告知工作人員", "error")
+            return redirect(url_for("index"))
+        if db.require_checkin(conn) and not member["checked_in_at"]:
+            flash("請先到現場簽到處出示學生證完成簽到，再登入投票", "error")
             return redirect(url_for("index"))
 
         session.clear()
@@ -155,7 +163,11 @@ def create_app(config: Optional[dict] = None) -> Flask:
             return redirect(url_for("index"))
         except db.ElectionNotOpen:
             session.clear()
-            flash("投票已結束", "error")
+            flash("投票時間已結束，這張票沒有被計入", "error")
+            return redirect(url_for("index"))
+        except db.NotCheckedIn:
+            session.clear()
+            flash("請先到現場簽到處出示學生證完成簽到，再登入投票", "error")
             return redirect(url_for("index"))
         except db.InvalidBallot as e:
             flash(str(e), "error")
@@ -179,6 +191,18 @@ def create_app(config: Optional[dict] = None) -> Flask:
     @app.get("/api/time")
     def api_time():
         return jsonify({"server_time": clock.now_iso()})
+
+    @app.get("/api/status")
+    def api_status():
+        conn = get_db()
+        status = db.current_status(conn)
+        resp = jsonify({
+            "server_time": clock.now_iso(),
+            "status": status,
+            "ends_at": db.get_setting(conn, "ends_at") if status == "open" else "",
+        })
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     # ------------------------------------------------------------ 管理後台
     @app.route("/admin/login", methods=["GET", "POST"])
@@ -214,12 +238,46 @@ def create_app(config: Optional[dict] = None) -> Flask:
         conn = get_db()
         action = request.form.get("action")
         if action == "open":
-            db.open_election(conn)
-            flash("投票已開始", "ok")
+            minutes = _to_float(request.form.get("minutes", ""))
+            db.open_election(conn, minutes if minutes and minutes > 0 else None)
+            flash(f"投票已開始，限時 {minutes:g} 分鐘" if minutes and minutes > 0 else "投票已開始（不限時）", "ok")
+        elif action == "extend":
+            minutes = _to_float(request.form.get("minutes", ""))
+            if db.current_status(conn) == "open" and minutes and minutes > 0:
+                db.extend_election(conn, minutes)
+                flash(f"已延長 {minutes:g} 分鐘", "ok")
         elif action == "close":
             db.close_election(conn)
             flash("投票已結束", "ok")
+        elif action == "checkin_on":
+            db.set_setting(conn, "require_checkin", "1")
+            flash("已開啟：社員必須先現場簽到才能投票", "ok")
+        elif action == "checkin_off":
+            db.set_setting(conn, "require_checkin", "0")
+            flash("已關閉現場簽到要求", "ok")
         return redirect(url_for("admin"))
+
+    @app.route("/admin/checkin", methods=["GET", "POST"])
+    @admin_required
+    def admin_checkin():
+        """簽到處使用：核對學生證後輸入學號完成簽到。"""
+        conn = get_db()
+        if request.method == "POST":
+            sid = request.form.get("student_id", "").strip()
+            member = db.get_member(conn, sid)
+            if member is None:
+                flash(f"名冊裡沒有學號 {sid}，請確認是否為社員", "error")
+            elif member["checked_in_at"]:
+                flash(f"{member['name']}（{sid}）已於 {clock.display(member['checked_in_at'])} 簽到過", "error")
+            else:
+                t = db.check_in(conn, sid)
+                flash(f"✓ {member['name']}（{sid}）簽到完成 {clock.display(t)}", "ok")
+            return redirect(url_for("admin_checkin"))
+        recent = conn.execute(
+            "SELECT student_id, name, checked_in_at, voted_at FROM members "
+            "WHERE checked_in_at IS NOT NULL ORDER BY checked_in_at DESC LIMIT 15"
+        ).fetchall()
+        return render_template("checkin.html", recent=recent, result=db.tally(conn))
 
     @app.get("/admin/vote_log.csv")
     @admin_required
@@ -227,9 +285,10 @@ def create_app(config: Optional[dict] = None) -> Flask:
         buf = io.StringIO()
         buf.write("﻿")  # 讓 Excel 正確顯示中文
         w = csv.writer(buf)
-        w.writerow(["學號", "姓名", "投票時間"])
+        w.writerow(["學號", "姓名", "簽到時間", "投票時間"])
         for r in db.vote_log(get_db()):
-            w.writerow([r["student_id"], r["name"], clock.display(r["voted_at"]) or "未投票"])
+            w.writerow([r["student_id"], r["name"], clock.display(r["checked_in_at"]) or "未簽到",
+                        clock.display(r["voted_at"]) or "未投票"])
         return Response(
             buf.getvalue(),
             mimetype="text/csv",
@@ -243,11 +302,18 @@ def create_app(config: Optional[dict] = None) -> Flask:
         buf = io.StringIO()
         buf.write("﻿")
         w = csv.writer(buf)
-        w.writerow(["職位", "候選人", "票數"])
+        w.writerow(["職位", "候選人", "票數", "結果"])
         for p in res["positions"]:
             for c in p["candidates"]:
-                w.writerow([p["title"], c["name"], c["votes"]])
-            w.writerow([p["title"], "（棄權）", p["abstain"]])
+                w.writerow([p["title"], c["name"], c["votes"], "當選" if c["elected"] else ""])
+            if p["candidates"]:
+                w.writerow([p["title"], "（棄權）", p["abstain"], ""])
+            if p["substitute"]:
+                w.writerow([p["title"], p["winner"], "", f"遞補（原參選{p['substitute_from']}，得 {p['substitute_votes']} 票）"])
+            elif p["result"] == "tie":
+                w.writerow([p["title"], "", "", "最高票同票，需另行處理"])
+            elif p["result"] == "vacant":
+                w.writerow([p["title"], "", "", "從缺（無人可遞補）"])
         return Response(
             buf.getvalue(),
             mimetype="text/csv",
@@ -255,6 +321,13 @@ def create_app(config: Optional[dict] = None) -> Flask:
         )
 
     return app
+
+
+def _to_float(raw: str):
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 def _to_int(raw: str):

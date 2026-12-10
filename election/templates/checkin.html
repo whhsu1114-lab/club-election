@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card narrow">
+  <div class="row-between">
+    <h1>現場簽到</h1>
+    <a href="{{ url_for('admin') }}">回後台</a>
+  </div>
+  {% if not result.require_checkin %}
+    <p class="notice">目前「需要現場簽到」是關閉的，社員不簽到也能投票。要開啟請到後台設定。</p>
+  {% endif %}
+  <p class="muted">請先核對社員的<strong>學生證</strong>與本人相符，再輸入學號簽到。</p>
+  <form method="post" autocomplete="off">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>學號 <input name="student_id" required autofocus></label>
+    <button class="btn primary big" type="submit">簽到</button>
+  </form>
+  <p>已簽到 {{ result.checked_in }} / {{ result.total_members }} 人，已投票 {{ result.voted }} 人</p>
+</section>
+
+<section class="card narrow">
+  <h2>最近簽到</h2>
+  <table>
+    <tr><th>學號</th><th>姓名</th><th>簽到</th><th>投票</th></tr>
+    {% for r in recent %}
+      <tr><td>{{ r.student_id }}</td><td>{{ r.name }}</td>
+          <td>{{ r.checked_in_at | dt }}</td><td>{{ '✓' if r.voted_at else '—' }}</td></tr>
+    {% else %}
+      <tr><td colspan="4" class="muted">尚無人簽到</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endblock %}

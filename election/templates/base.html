@@ -7,11 +7,17 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body class="{% block body_class %}{% endblock %}">
-  <header class="topbar">
+  <header class="topbar" data-ends-at="{{ ends_at }}" data-status="{{ election_status }}">
     <a class="brand" href="{{ url_for('index') }}">{{ election_title }}</a>
-    <div class="clock" data-server-time="{{ server_time }}">
-      <span class="clock-label">系統時間</span>
-      <span id="clock">--:--:--</span>
+    <div class="topbar-right">
+      <div class="countdown countdown-small" hidden>
+        <span class="clock-label">投票剩餘</span>
+        <span class="countdown-value">--:--</span>
+      </div>
+      <div class="clock" data-server-time="{{ server_time }}">
+        <span class="clock-label">系統時間</span>
+        <span id="clock">--:--:--</span>
+      </div>
     </div>
   </header>
 
@@ -25,6 +31,7 @@
   </main>
 
   <script src="{{ url_for('static', filename='clock.js') }}"></script>
+  <script src="{{ url_for('static', filename='countdown.js') }}"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

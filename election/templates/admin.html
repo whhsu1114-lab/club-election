@@ -7,23 +7,58 @@
   </div>
 
   <p>目前狀態：
-    {% if result.status == 'open' %}<strong class="ok">投票中</strong>（{{ result.opened_at | dt }} 開始）
+    {% if result.status == 'open' %}<strong class="ok">投票中</strong>（{{ result.opened_at | dt }} 開始{% if result.ends_at %}，{{ result.ends_at | dt }} 截止{% else %}，不限時{% endif %}）
+      <span class="countdown" hidden>剩餘 <strong class="countdown-value">--:--</strong></span>
     {% elif result.status == 'closed' %}<strong>已結束</strong>（{{ result.closed_at | dt }} 結束）
     {% else %}<strong>尚未開始</strong>{% endif %}
   </p>
 
-  <form method="post" action="{{ url_for('admin_status') }}" class="inline"
-        onsubmit="return confirm('確定要變更投票狀態嗎？');">
+  {% if result.status != 'open' %}
+    <form method="post" action="{{ url_for('admin_status') }}" class="inline-form"
+          onsubmit="return confirm('確定開始投票？');">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="open">
+      <label class="inline">投票時長
+        <input type="number" name="minutes" value="30" min="0" step="1" class="short"> 分鐘
+      </label>
+      <button class="btn primary">開始投票</button>
+      <span class="muted small">填 0 = 不限時，手動結束</span>
+    </form>
+  {% else %}
+    <form method="post" action="{{ url_for('admin_status') }}" class="inline">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="extend">
+      <button class="btn" name="minutes" value="5">延長 5 分鐘</button>
+      <button class="btn" name="minutes" value="10">延長 10 分鐘</button>
+    </form>
+    <form method="post" action="{{ url_for('admin_status') }}" class="inline"
+          onsubmit="return confirm('確定立即結束投票？');">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button class="btn danger" name="action" value="close">立即結束投票</button>
+    </form>
+  {% endif %}
+
+  <div class="admin-links">
+    <a class="btn" href="{{ url_for('board') }}" target="_blank">開啟投影看板</a>
+    <a class="btn" href="{{ url_for('admin_checkin') }}">現場簽到</a>
+    <a class="btn" href="{{ url_for('admin_results_csv') }}">下載開票結果 CSV</a>
+    <a class="btn" href="{{ url_for('admin_log_csv') }}">下載簽到／投票時間紀錄 CSV</a>
+  </div>
+</section>
+
+<section class="card">
+  <h2>防止冒名投票</h2>
+  <form method="post" action="{{ url_for('admin_status') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    {% if result.status != 'open' %}
-      <button class="btn primary" name="action" value="open">開始投票</button>
+    {% if result.require_checkin %}
+      <p><strong class="ok">已開啟現場簽到</strong>：社員要先在簽到處出示學生證、由工作人員簽到，才能登入投票。</p>
+      <button class="btn" name="action" value="checkin_off">關閉簽到要求</button>
     {% else %}
-      <button class="btn danger" name="action" value="close">結束投票</button>
+      <p><strong>未開啟現場簽到</strong>：只要有學號和投票碼就能投票。投票碼外流的話，別人可以冒名投票。</p>
+      <button class="btn primary" name="action" value="checkin_on">開啟簽到要求（建議）</button>
     {% endif %}
   </form>
-  <a class="btn" href="{{ url_for('board') }}" target="_blank">開啟投影看板</a>
-  <a class="btn" href="{{ url_for('admin_results_csv') }}">下載開票結果 CSV</a>
-  <a class="btn" href="{{ url_for('admin_log_csv') }}">下載投票時間紀錄 CSV</a>
+  <p class="muted small">已簽到 {{ result.checked_in }} 人。社員登入時若顯示「已投過票」但本人沒投，代表投票碼外流，請記錄下來並向選委會報告。</p>
 </section>
 
 <section class="card">
@@ -33,27 +68,48 @@
      {% if result.consistent %}<span class="ok">✓ 人數與票數一致</span>
      {% else %}<span class="warn">⚠ 人數與票數不一致！</span>{% endif %}
   </p>
+  {% if result.status != 'closed' %}<p class="muted small">以下「當選／遞補」為目前票數的暫定結果，投票結束後才算數。</p>{% endif %}
   {% for p in result.positions %}
-    <h3>{{ p.title }}</h3>
+    <h3>{{ p.title }}
+      {% if p.result == 'elected' and p.substitute %}<span class="tag sub">遞補：{{ p.winner }}（原參選{{ p.substitute_from }}，{{ p.substitute_votes }} 票）</span>
+      {% elif p.result == 'elected' %}<span class="tag win">當選：{{ p.winner }}</span>
+      {% elif p.result == 'tie' %}<span class="tag tie">最高票同票，需另行處理</span>
+      {% else %}<span class="tag tie">從缺（無人可遞補）</span>{% endif %}
+    </h3>
+    {% if p.no_candidates %}
+      <p class="muted">此職位無人參選。</p>
+    {% else %}
     <table>
       <tr><th>候選人</th><th>票數</th></tr>
       {% for c in p.candidates %}
-        <tr class="{{ 'leading' if c.leading }}"><td>{{ c.name }}</td><td>{{ c.votes }}</td></tr>
+        <tr class="{{ 'leading' if c.elected }}"><td>{{ c.name }}{% if c.elected %} ✓{% endif %}</td><td>{{ c.votes }}</td></tr>
       {% endfor %}
       <tr class="muted"><td>棄權</td><td>{{ p.abstain }}</td></tr>
     </table>
+    {% endif %}
   {% endfor %}
+  <details class="small muted">
+    <summary>遞補規則</summary>
+    無人參選或無人得票的職位，由其他職位「有得票但落選」的人依得票數高低依序遞補（同票時原參選職位排序較前者優先），
+    依職位順序分配，每人最多遞補一個職位。同票待處理職位的候選人不列入遞補名單。
+  </details>
 </section>
 
 <section class="card">
-  <h2>投票時間紀錄</h2>
-  <p class="muted small">只記錄誰在何時投票，不記錄投給誰。</p>
+  <h2>簽到／投票時間紀錄</h2>
+  <p class="muted small">只記錄誰在何時簽到、投票，不記錄投給誰。</p>
   <table>
-    <tr><th>學號</th><th>姓名</th><th>投票時間</th></tr>
+    <tr><th>學號</th><th>姓名</th><th>簽到時間</th><th>投票時間</th></tr>
     {% for r in log %}
       <tr><td>{{ r.student_id }}</td><td>{{ r.name }}</td>
+          <td>{{ (r.checked_in_at | dt) or '—' }}</td>
           <td>{{ (r.voted_at | dt) or '—' }}</td></tr>
     {% endfor %}
   </table>
 </section>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.addEventListener('voting-ended', function () { setTimeout(function () { location.reload(); }, 1500); });
+</script>
 {% endblock %}

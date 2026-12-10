@@ -88,3 +88,46 @@ tr.leading td { font-weight: 700; }
 .bar-num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; }
 .bar-num small { font-weight: 400; opacity: .7; }
 .board-page .muted { color: #8a93a6; }
+
+/* ---------- 倒數計時 ---------- */
+.topbar-right { display: flex; gap: 1.25rem; align-items: center; }
+.countdown-small { font-family: ui-monospace, monospace; background: #2952cc; padding: .15rem .6rem; border-radius: 6px; }
+.countdown-banner { background: #e8eefc; color: var(--primary); padding: .75rem 1rem; border-radius: 8px;
+                    margin-bottom: 1rem; font-size: 1.1rem; text-align: center; }
+.countdown-banner .countdown-value { font-family: ui-monospace, monospace; font-size: 1.4rem; }
+.countdown.urgent, .countdown-banner.urgent { background: var(--danger); color: #fff; animation: pulse 1s infinite; }
+.countdown.ended { background: #555; color: #fff; animation: none; }
+@keyframes pulse { 50% { opacity: .65; } }
+.countdown-big { text-align: center; background: #1a2131; border-radius: 12px; padding: .75rem; margin-top: 1rem; }
+.countdown-big .countdown-label { opacity: .7; font-size: 1.2rem; }
+.countdown-big .countdown-value { font-size: 4.5rem; font-weight: 800; font-family: ui-monospace, monospace; line-height: 1.1; }
+.countdown-big.urgent { background: var(--danger); }
+
+/* ---------- 後台 ---------- */
+.inline-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+label.inline { display: inline-flex; align-items: center; gap: .4rem; margin: 0; }
+input.short { width: 5rem; display: inline-block; margin: 0; padding: .45rem; font-size: 1rem;
+              border: 1px solid var(--border); border-radius: 8px; }
+.admin-links { margin-top: .75rem; }
+.tag { font-size: .85rem; font-weight: 600; padding: .15rem .55rem; border-radius: 999px; margin-left: .5rem; }
+.tag.win { background: #e7f6ee; color: var(--ok); }
+.tag.sub { background: #fff4d6; color: #8a5a00; }
+.tag.tie { background: #eee; color: var(--muted); }
+details { margin-top: 1rem; }
+
+/* ---------- 看板當選結果 ---------- */
+.result { margin-top: .75rem; padding: .5rem .75rem; border-radius: 8px; font-size: 1.3rem; font-weight: 700; }
+.result.win { background: #3a2e05; color: #ffd451; }
+.result.sub { background: #2c2440; color: #c9b6ff; }
+.result.tie { background: #2a2f3a; color: #aab; }
+.result small { font-weight: 400; opacity: .8; }
+
+/* ---------- 手機版 ---------- */
+@media (max-width: 600px) {
+  .topbar { padding: .6rem .9rem; }
+  .countdown-small { display: none; }          /* 手機頁面內已有大的倒數橫幅 */
+  .clock .clock-label { display: none; }
+  .clock { font-size: .9rem; }
+  .bar-row { grid-template-columns: 5.5rem 1fr 5rem; font-size: 1rem; }
+  .positions { grid-template-columns: 1fr; }
+}
