@@ -70,8 +70,37 @@ def test_cannot_login_when_not_open(setup):
 
 def test_csrf_required(setup):
     c = setup["app"].test_client()
-    r = c.post("/login", data={"student_id": "A1", "code": setup["codes"]["A1"]})
-    assert r.status_code == 400
+    r = c.post("/login", data={"student_id": "A1", "code": setup["codes"]["A1"]},
+               headers={"Referer": "http://localhost/"}, follow_redirects=True)
+    assert "頁面已過期" in r.get_data(as_text=True)
+    with c.session_transaction() as sess:
+        assert "voter" not in sess          # 沒有登入成功
+
+
+def test_stale_admin_form_redirects_back(setup):
+    c = setup["app"].test_client()
+    c.post("/admin/login", data={"password": "admin123", "_csrf": csrf(c, "/admin/login")})
+    r = c.post("/admin/reissue", data={"student_id": "A1", "_csrf": "stale"},
+               headers={"Referer": "http://localhost/admin/checkin"})
+    assert r.status_code == 302 and r.headers["Location"].endswith("/admin/checkin")
+
+
+def test_secret_key_survives_restart(setup):
+    """重新啟動（重新建立 app）後鑰匙相同，原本打開的頁面不會失效。"""
+    again = create_app({"DATABASE": setup["path"], "TESTING": True, "ADMIN_PASSWORD": "admin123"})
+    assert again.config["SECRET_KEY"] == setup["app"].config["SECRET_KEY"]
+    c = setup["app"].test_client()
+    c.post("/admin/login", data={"password": "admin123", "_csrf": csrf(c, "/admin/login")})
+    token = csrf(c, "/admin/checkin")
+    cookie = c.get_cookie("session") if hasattr(c, "get_cookie") else None
+    c2 = again.test_client()
+    if cookie is not None:
+        c2.set_cookie("session", cookie.value)
+    else:
+        for ck in c.cookie_jar:
+            c2.cookie_jar.set_cookie(ck)
+    r = c2.post("/admin/reissue", data={"student_id": "A1", "_csrf": token}, follow_redirects=True)
+    assert "新投票碼" in r.get_data(as_text=True)
 
 
 # ---------------------------------------------------------------- 2. 無記名

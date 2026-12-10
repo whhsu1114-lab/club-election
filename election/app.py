@@ -8,6 +8,7 @@ import time
 from collections import defaultdict, deque
 from functools import wraps
 from typing import Optional
+from urllib.parse import urlparse
 
 from flask import (
     Flask, Response, abort, flash, g, jsonify, redirect, render_template,
@@ -27,7 +28,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
     app = Flask(__name__)
     app.config.update(
         DATABASE=os.environ.get("ELECTION_DB", "election.db"),
-        SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
+        SECRET_KEY=os.environ.get("SECRET_KEY") or None,
         ADMIN_PASSWORD=os.environ.get("ADMIN_PASSWORD", ""),
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
@@ -50,7 +51,16 @@ def create_app(config: Optional[dict] = None) -> Flask:
             conn.close()
 
     with app.app_context():
-        db.init_db(get_db())
+        conn = get_db()
+        db.init_db(conn)
+        if not app.config.get("SECRET_KEY"):
+            # 沒有設定 SECRET_KEY 時，產生一組並存在資料庫裡。
+            # 這樣重新啟動系統後鑰匙不變，已經打開的頁面和登入狀態都不會失效。
+            key = db.get_setting(conn, "secret_key")
+            if not key:
+                key = secrets.token_hex(32)
+                db.set_setting(conn, "secret_key", key)
+            app.config["SECRET_KEY"] = key
 
     @app.template_filter("dt")
     def _dt(iso):
@@ -84,7 +94,12 @@ def create_app(config: Optional[dict] = None) -> Flask:
         if request.method == "POST":
             sent = request.form.get("_csrf", "")
             if not sent or not hmac.compare_digest(sent, session.get("_csrf", "")):
-                abort(400, "表單已過期，請重新整理頁面")
+                # 不顯示空白錯誤頁：提示後帶回原本的頁面，再操作一次即可
+                flash("頁面已過期，請再操作一次。（可能是系統重新啟動過，或在同一個瀏覽器用社員身分登入，"
+                      "使管理員登入狀態被清除）", "error")
+                back = urlparse(request.referrer or "")
+                same_site = back.netloc in ("", request.host)
+                return redirect(back.path if same_site and back.path else url_for("index"))
 
     def too_many_failures(ip: str) -> bool:
         q = failures[ip]
