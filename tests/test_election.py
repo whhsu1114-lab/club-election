@@ -501,13 +501,89 @@ def test_regenerate_codes_via_admin(setup):
     c.post("/admin/login", data={"password": "admin123", "_csrf": csrf(c, "/admin/login")})
     html = c.get("/admin").get_data(as_text=True)
     assert "全部社員的投票碼已自動作廢" in html
-    r = c.post("/admin/new_codes", data={"_csrf": csrf(c, "/admin")})
-    assert r.headers["Content-Disposition"].startswith("attachment; filename=codes_")
-    lines = r.get_data(as_text=True).lstrip("﻿").strip().splitlines()[1:]
-    new = {l.split(",")[0]: l.split(",")[2] for l in lines}
+    r = c.post("/admin/new_codes", data={"_csrf": csrf(c, "/admin")}, follow_redirects=True)
+    assert "已替 3 位社員產生新投票碼" in r.get_data(as_text=True)
+    new = _read_codes(s)
     assert set(new) == {"A1", "A2", "A3"}
     assert not db.codes_invalidated(s["conn"])
     db.open_election(s["conn"])
     v = s["app"].test_client()
     assert "選票" in login(v, "A1", new["A1"]).get_data(as_text=True)
     assert "已自動作廢" not in c.get("/admin").get_data(as_text=True)
+
+
+
+# ---------------------------------------------------------------- 新功能 6：投票碼 Excel 檔自動更新
+from election import codesfile  # noqa: E402
+
+
+def _read_codes(s):
+    import csv
+    with open(codesfile.codes_path(s["conn"]), encoding="utf-8-sig", newline="") as f:
+        return {r["student_id"]: r["code"] for r in csv.DictReader(f)}
+
+
+def test_codes_file_lives_next_to_database(setup):
+    import os
+    assert os.path.dirname(codesfile.codes_path(setup["conn"])) == os.path.dirname(setup["path"])
+
+
+def test_reissue_updates_codes_file(setup):
+    s = setup
+    code = db.reset_code(s["conn"], "A2")
+    assert _read_codes(s)["A2"] == code
+    assert db.verify_member(s["conn"], "A2", _read_codes(s)["A2"]) is not None
+
+
+def test_timeout_marks_code_void_in_file(setup):
+    from datetime import timedelta
+    s = setup
+    db.reset_code(s["conn"], "A1")
+    db.reset_code(s["conn"], "A3")
+    t = (db.clock.now() - timedelta(minutes=9)).isoformat(timespec="milliseconds")
+    s["conn"].execute("UPDATE members SET login_at = ? WHERE student_id = 'A1'", (t,))
+    db.expire_stale_logins(s["conn"])
+    codes = _read_codes(s)
+    assert codes["A1"] == codesfile.VOID_TIMEOUT
+    assert codes["A3"] != codesfile.VOID_TIMEOUT   # 其他人不受影響
+
+
+def test_close_marks_all_void_and_regenerate_refills(setup):
+    s = setup
+    db.close_election(s["conn"])
+    assert set(_read_codes(s).values()) == {codesfile.VOID_CLOSED}
+    db.regenerate_all_codes(s["conn"])
+    for sid, code in _read_codes(s).items():
+        assert db.verify_member(s["conn"], sid, code) is not None   # 檔案裡的碼就是有效的碼
+
+
+def test_file_locked_by_excel_falls_back_to_backup(setup, monkeypatch):
+    import builtins, os
+    s = setup
+    target = codesfile.codes_path(s["conn"])
+    real_open = builtins.open
+
+    def fake_open(path, mode="r", *a, **k):
+        if str(path) == target and "w" in mode:
+            raise PermissionError("locked by Excel")
+        return real_open(path, mode, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    code = db.reset_code(s["conn"], "A1")
+    monkeypatch.setattr(builtins, "open", real_open)
+    assert not codesfile.LAST["ok"] and "Excel" in codesfile.LAST["message"]
+    backup = codesfile.LAST["path"]
+    assert os.path.basename(backup).startswith("codes_備份_")
+    with open(backup, encoding="utf-8-sig") as f:
+        assert code in f.read()
+    codesfile.LAST.update(ok=True, message="")
+
+
+def test_reads_big5_file_saved_by_excel(setup):
+    """使用者用 Excel 存檔後可能變成 Big5 編碼，系統仍要能讀取並更新。"""
+    s = setup
+    with open(codesfile.codes_path(s["conn"]), "w", encoding="cp950", newline="") as f:
+        f.write("student_id,name,code,updated_at\r\nA1,社員A1,OLD,\r\nA2,社員A2,OLD,\r\n")
+    code = db.reset_code(s["conn"], "A1")
+    codes = _read_codes(s)
+    assert codes["A1"] == code and codes["A2"] == "OLD"

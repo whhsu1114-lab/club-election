@@ -14,7 +14,7 @@ from flask import (
     request, session, url_for,
 )
 
-from . import clock, db
+from . import clock, codesfile, db
 
 TIMEOUT_MSG = "你登入後沒有在時限內完成投票，投票碼已作廢。請到簽到處出示學生證，由工作人員補發新的投票碼"
 
@@ -283,8 +283,14 @@ def create_app(config: Optional[dict] = None) -> Flask:
     @admin_required
     def admin():
         conn = get_db()
+        warn_codes_file()
         return render_template("admin.html", result=db.tally(conn), log=db.vote_log(conn),
-                               vote_time_limit=db.vote_time_limit(conn))
+                               vote_time_limit=db.vote_time_limit(conn),
+                               codes_path=codesfile.codes_path(conn))
+
+    def warn_codes_file():
+        if not codesfile.LAST["ok"]:
+            flash("⚠ " + codesfile.LAST["message"], "error")
 
     @app.post("/admin/status")
     @admin_required
@@ -302,7 +308,8 @@ def create_app(config: Optional[dict] = None) -> Flask:
                 flash(f"已延長 {minutes:g} 分鐘", "ok")
         elif action == "close":
             db.close_election(conn)
-            flash("投票已結束", "ok")
+            flash("投票已結束，全部投票碼已作廢" +
+                  ("，投票碼 Excel 檔已自動更新" if codesfile.LAST["ok"] else ""), "ok")
         elif action == "checkin_on":
             db.set_setting(conn, "require_checkin", "1")
             flash("已開啟：社員必須先現場簽到才能投票", "ok")
@@ -340,6 +347,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
             "SELECT student_id, name, checked_in_at, voted_at FROM members "
             "WHERE checked_in_at IS NOT NULL ORDER BY checked_in_at DESC LIMIT 15"
         ).fetchall()
+        warn_codes_file()
         return render_template("checkin.html", recent=recent, expired=expired,
                                new_code=session.pop("new_code", None), result=db.tally(conn))
 
@@ -356,26 +364,19 @@ def create_app(config: Optional[dict] = None) -> Flask:
             flash(f"{member['name']}（{sid}）已經投過票，不需要補發", "error")
         else:
             code = db.reset_code(conn, sid)
-            session["new_code"] = {"student_id": sid, "name": member["name"], "code": code}
+            session["new_code"] = {"student_id": sid, "name": member["name"], "code": code,
+                                   "file": os.path.basename(codesfile.LAST["path"]) if codesfile.LAST["ok"] else ""}
         return redirect(url_for("admin_checkin"))
 
     @app.post("/admin/new_codes")
     @admin_required
     def admin_new_codes():
-        """替全部社員重新產生投票碼，直接下載 CSV（只會出現這一次）。"""
+        """替全部社員重新產生投票碼，並自動寫進投票碼 Excel 檔。"""
         rows = db.regenerate_all_codes(get_db())
-        buf = io.StringIO()
-        buf.write("\ufeff")
-        w = csv.writer(buf)
-        w.writerow(["student_id", "name", "code"])
-        w.writerows(rows)
-        stamp = clock.now().strftime("%Y%m%d_%H%M")
-        return Response(
-            buf.getvalue(),
-            mimetype="text/csv",
-            headers={"Content-Disposition": f"attachment; filename=codes_{stamp}.csv",
-                     "Cache-Control": "no-store"},
-        )
+        if codesfile.LAST["ok"]:
+            flash(f"已替 {len(rows)} 位社員產生新投票碼，並自動更新到 {codesfile.LAST['path']}。"
+                  "請重新打開這個 Excel 檔查看。", "ok")
+        return redirect(url_for("admin"))
 
     @app.get("/admin/vote_log.csv")
     @admin_required

@@ -17,7 +17,7 @@ import csv
 import os
 import sys
 
-from election import db
+from election import codesfile, db
 
 DB_PATH = os.environ.get("ELECTION_DB", "election.db")
 
@@ -52,13 +52,12 @@ def cmd_import_members(args):
                 continue
             rows.append((sid, name, db.add_member(conn, sid, name)))
 
-    with open(args.out, "a", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
-        if f.tell() == 0:
-            w.writerow(["student_id", "name", "code"])
-        w.writerows(rows)
-    print(f"已匯入 {len(rows)} 位社員，投票碼寫入 {args.out}")
-    print("⚠ 投票碼只會出現這一次，請妥善發放後刪除此檔案。")
+    db.set_setting(conn, "codes_file", args.out)
+    codesfile.update(conn, {sid: (name, code) for sid, name, code in rows})
+    print(f"已匯入 {len(rows)} 位社員，投票碼寫入 {codesfile.LAST['path'] or args.out}")
+    if not codesfile.LAST["ok"]:
+        print("⚠", codesfile.LAST["message"])
+    print("之後補發、作廢投票碼時，系統會自動更新這個檔案。請勿外流。")
 
 
 def cmd_import_candidates(args):
@@ -85,19 +84,21 @@ def cmd_reset_code(args):
     except KeyError:
         sys.exit(f"找不到學號 {args.student_id}")
     print(f"{args.student_id} 的新投票碼：{code}")
+    print(f"投票碼檔案已自動更新：{codesfile.LAST['path']}")
+    if not codesfile.LAST["ok"]:
+        print("⚠", codesfile.LAST["message"])
 
 
 def cmd_new_codes(args):
     """替全部社員重新產生投票碼（投票結束後投票碼會自動作廢，要再投票就需要這個）"""
-    from election import clock
-    rows = db.regenerate_all_codes(get_conn())
-    out = args.out or f"codes_{clock.now().strftime('%Y%m%d_%H%M')}.csv"
-    with open(out, "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["student_id", "name", "code"])
-        w.writerows(rows)
-    print(f"已替 {len(rows)} 位社員產生新投票碼，寫入 {out}（舊的投票碼全部失效）")
-    print("⚠ 投票碼只會出現這一次，請妥善發放後刪除此檔案。")
+    conn = get_conn()
+    if args.out:
+        db.set_setting(conn, "codes_file", args.out)
+    rows = db.regenerate_all_codes(conn)
+    print(f"已替 {len(rows)} 位社員產生新投票碼，舊的投票碼全部失效")
+    print(f"投票碼檔案已自動更新：{codesfile.LAST['path']}")
+    if not codesfile.LAST["ok"]:
+        print("⚠", codesfile.LAST["message"])
 
 
 def cmd_status(_args):
@@ -137,12 +138,12 @@ def cmd_demo(_args):
     db.add_candidate(conn, p3, "張家瑋", "會計二")
     db.add_position(conn, "公關", 3)  # 無人參選 → 示範遞補
 
-    with open("demo_codes.csv", "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["student_id", "name", "code"])
-        for i in range(1, 11):
-            sid, name = f"S{i:03d}", f"測試社員{i}"
-            w.writerow([sid, name, db.add_member(conn, sid, name)])
+    db.set_setting(conn, "codes_file", "demo_codes.csv")
+    changes = {}
+    for i in range(1, 11):
+        sid, name = f"S{i:03d}", f"測試社員{i}"
+        changes[sid] = (name, db.add_member(conn, sid, name))
+    codesfile.update(conn, changes, replace_all=True)
     print("示範資料已建立：4 個職位（公關無人參選）、10 位社員（S001-S010），投票碼見 demo_codes.csv")
 
 

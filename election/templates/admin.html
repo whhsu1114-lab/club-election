@@ -18,9 +18,9 @@
       <strong>投票結束時，全部社員的投票碼已自動作廢。</strong>
       如果要再開放投票（例如同票重投），請先產生新的投票碼並重新發給社員，否則沒有人能登入。
       <form method="post" action="{{ url_for('admin_new_codes') }}"
-            onsubmit="return confirm('確定要替全部社員產生新的投票碼？會直接下載 CSV，裡面的投票碼只會出現這一次。');">
+            onsubmit="return confirm('確定要替全部社員產生新的投票碼？新投票碼會自動寫進投票碼 Excel 檔，舊的全部失效。');">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-        <button class="btn primary">產生全部新投票碼（下載 CSV）</button>
+        <button class="btn primary">產生全部新投票碼</button>
       </form>
     </div>
   {% endif %}
@@ -50,6 +50,7 @@
     </form>
   {% endif %}
 
+  <p class="muted small">📄 投票碼 Excel 檔（系統會自動更新，改這個檔案不會影響系統）：<code>{{ codes_path }}</code></p>
   <div class="admin-links">
     <a class="btn" href="{{ url_for('board') }}" target="_blank">開啟投影看板</a>
     <a class="btn" href="{{ url_for('admin_checkin') }}">現場簽到</a>

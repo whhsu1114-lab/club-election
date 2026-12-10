@@ -60,3 +60,4 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('ends_at', '');          -- 
 INSERT OR IGNORE INTO settings (key, value) VALUES ('require_checkin', '0'); -- 1 = 必須先現場簽到才能投票
 INSERT OR IGNORE INTO settings (key, value) VALUES ('vote_time_limit', '5'); -- 登入後幾分鐘內要投完；0 = 不限
 INSERT OR IGNORE INTO settings (key, value) VALUES ('codes_invalidated_at', ''); -- 投票結束時全部投票碼作廢的時間；產生新碼後清空
+INSERT OR IGNORE INTO settings (key, value) VALUES ('codes_file', 'codes.csv'); -- 投票碼 Excel 檔（系統會自動更新）

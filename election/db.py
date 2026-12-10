@@ -7,7 +7,7 @@ from typing import Dict, List, Optional
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import clock
+from . import clock, codesfile
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 
@@ -103,6 +103,7 @@ def invalidate_all_codes(conn) -> None:
     dead = generate_password_hash(secrets.token_hex(16))  # 沒有人知道的隨機值
     conn.execute("UPDATE members SET code_hash = ?, login_at = NULL", (dead,))
     set_setting(conn, "codes_invalidated_at", clock.now_iso())
+    codesfile.mark_all(conn, codesfile.VOID_CLOSED)  # 同步更新 Excel 檔
 
 
 def regenerate_all_codes(conn) -> List[tuple]:
@@ -123,6 +124,7 @@ def regenerate_all_codes(conn) -> List[tuple]:
     except BaseException:
         conn.execute("ROLLBACK")
         raise
+    codesfile.update(conn, {sid: (name, code) for sid, name, code in result}, replace_all=True)
     return result
 
 
@@ -192,12 +194,19 @@ def expire_stale_logins(conn) -> int:
     if limit <= 0:
         return 0
     cutoff = (clock.now() - timedelta(minutes=limit)).isoformat(timespec="milliseconds")
-    cur = conn.execute(
-        "UPDATE members SET code_hash = ?, code_expired_at = ?, login_at = NULL "
-        "WHERE voted_at IS NULL AND login_at IS NOT NULL AND login_at <= ?",
-        (generate_password_hash(secrets.token_hex(16)), clock.now_iso(), cutoff),
+    stale = [r[0] for r in conn.execute(
+        "SELECT student_id FROM members WHERE voted_at IS NULL AND login_at IS NOT NULL AND login_at <= ?",
+        (cutoff,),
+    )]
+    if not stale:
+        return 0
+    marks = ",".join("?" * len(stale))
+    conn.execute(
+        f"UPDATE members SET code_hash = ?, code_expired_at = ?, login_at = NULL WHERE student_id IN ({marks})",
+        [generate_password_hash(secrets.token_hex(16)), clock.now_iso()] + stale,
     )
-    return cur.rowcount
+    codesfile.mark_all(conn, codesfile.VOID_TIMEOUT, only=set(stale))  # 同步更新 Excel 檔
+    return len(stale)
 
 
 def login_expired(conn, login_at: Optional[str]) -> bool:
@@ -228,6 +237,8 @@ def reset_code(conn, student_id: str) -> str:
     )
     if cur.rowcount == 0:
         raise KeyError(student_id)
+    m = get_member(conn, student_id)
+    codesfile.update(conn, {m["student_id"]: (m["name"], code)})  # 同步更新 Excel 檔
     return code
 
 

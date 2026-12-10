@@ -12,3 +12,6 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+
+# 投票碼檔案的備份（Excel 鎖住檔案時產生）
+codes_*.csv
