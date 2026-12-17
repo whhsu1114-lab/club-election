@@ -1220,3 +1220,42 @@ def test_next_voter_can_log_in_right_away(setup):
                                                  "_csrf": csrf(c, "/vote")})
     html = login(c, "A2", s["codes"]["A2"]).get_data(as_text=True)
     assert "社員A2" in html and "選票" in html
+
+
+# ---------------------------------------------------------------- 同一個瀏覽器開多個分頁不再「頁面已過期」
+def test_tabs_admin_login_does_not_expire_voter_form(setup):
+    s = setup
+    c = s["app"].test_client()                       # 同一個瀏覽器
+    voter_token = csrf(c, "/")                       # 分頁 1：投票登入頁先打開
+    c.post("/admin/login", data={"password": "admin123", "_csrf": csrf(c, "/admin/login")})  # 分頁 2：管理員登入
+    r = c.post("/login", data={"student_id": "A1", "code": s["codes"]["A1"], "_csrf": voter_token},
+               follow_redirects=True)                # 回分頁 1 登入投票
+    html = r.get_data(as_text=True)
+    assert "頁面已過期" not in html and "選票" in html
+
+
+def test_tabs_voter_activity_does_not_log_out_admin(setup):
+    s = setup
+    c = s["app"].test_client()
+    c.post("/admin/login", data={"password": "admin123", "_csrf": csrf(c, "/admin/login")})
+    checkin_token = csrf(c, "/admin/checkin")        # 分頁 1：簽到頁開著
+    login(c, "A1", s["codes"]["A1"])                 # 分頁 2：社員登入並投票
+    c.post("/vote", follow_redirects=True, data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
+                                                 "_csrf": csrf(c, "/vote")})
+    r = c.post("/admin/checkin", data={"student_id": "A2", "_csrf": checkin_token}, follow_redirects=True)
+    html = r.get_data(as_text=True)                  # 回分頁 1 繼續簽到
+    assert "頁面已過期" not in html and "簽到完成" in html
+
+
+def test_voter_cannot_reach_admin_without_admin_login(setup):
+    s = setup
+    c = s["app"].test_client()
+    login(c, "A1", s["codes"]["A1"])
+    assert c.get("/admin").status_code == 302        # 社員登入不會得到管理員權限
+
+
+def test_admin_logout_keeps_nothing_admin(setup):
+    s = setup
+    c = _admin(s)
+    c.get("/admin/logout")
+    assert c.get("/admin").status_code == 302

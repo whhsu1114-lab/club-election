@@ -95,8 +95,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
             sent = request.form.get("_csrf", "")
             if not sent or not hmac.compare_digest(sent, session.get("_csrf", "")):
                 # 不顯示空白錯誤頁：提示後帶回原本的頁面，再操作一次即可
-                flash("頁面已過期，請再操作一次。（可能是系統重新啟動過，或在同一個瀏覽器用社員身分登入，"
-                      "使管理員登入狀態被清除）", "error")
+                flash("頁面已過期，請再操作一次。", "error")
                 back = urlparse(request.referrer or "")
                 same_site = back.netloc in ("", request.host)
                 return redirect(back.path if same_site and back.path else url_for("index"))
@@ -106,6 +105,14 @@ def create_app(config: Optional[dict] = None) -> Flask:
         while q and q[0] < time.monotonic() - WINDOW:
             q.popleft()
         return len(q) >= MAX_FAILS
+
+    def clear_voter():
+        """
+        只清掉「社員投票」的登入資料。管理員登入狀態和防偽造表單的安全碼都保留，
+        這樣同一個瀏覽器同時開著後台、簽到、投票分頁時，不會互相讓對方的表單「過期」。
+        """
+        for key in ("voter", "login_at", "done_at"):
+            session.pop(key, None)
 
     def admin_required(view):
         @wraps(view)
@@ -158,7 +165,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
             flash("請先到現場簽到處出示學生證完成簽到，再登入投票", "error")
             return redirect(url_for("index"))
 
-        session.clear()
+        clear_voter()
         session["voter"] = member["student_id"]
         session["login_at"] = db.start_login(conn, member["student_id"])
         return redirect(url_for("vote"))
@@ -182,7 +189,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
         return member, ""
 
     def kick(reason):
-        session.clear()
+        clear_voter()
         if reason == "timeout":
             flash(TIMEOUT_MSG, "error")
         elif reason == "voted":
@@ -231,18 +238,18 @@ def create_app(config: Optional[dict] = None) -> Flask:
         try:
             voted_at = db.cast_vote(conn, sid, choices)
         except db.AlreadyVoted:
-            session.clear()
+            clear_voter()
             flash("你已經投過票了，每人只能投一次", "error")
             return redirect(url_for("index"))
         except db.ElectionNotOpen:
-            session.clear()
+            clear_voter()
             flash("投票時間已結束，這張票沒有被計入", "error")
             return redirect(url_for("index"))
         except db.LoginExpired:
             db.expire_stale_logins(conn)
             return kick("timeout")
         except db.NotCheckedIn:
-            session.clear()
+            clear_voter()
             flash("請先到現場簽到處出示學生證完成簽到，再登入投票", "error")
             return redirect(url_for("index"))
         except db.InvalidBallot as e:
@@ -251,7 +258,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
 
         # 投完立刻清掉登入狀態，下一位使用同一台裝置也看不到任何資訊。
         # 送出後「轉到」完成頁（而不是直接顯示），這樣在完成頁按 F5 不會跳出「確認重新提交表單」
-        session.clear()
+        clear_voter()
         session["done_at"] = voted_at
         return redirect(url_for("done"))
 
@@ -298,7 +305,6 @@ def create_app(config: Optional[dict] = None) -> Flask:
             if too_many_failures(ip):
                 flash("登入失敗次數過多，請 5 分鐘後再試", "error")
             elif pw and hmac.compare_digest(request.form.get("password", ""), pw):
-                session.clear()
                 session["is_admin"] = True
                 return redirect(url_for("admin"))
             else:
@@ -308,7 +314,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
 
     @app.get("/admin/logout")
     def admin_logout():
-        session.clear()
+        session.pop("is_admin", None)
         return redirect(url_for("index"))
 
     @app.get("/admin")
