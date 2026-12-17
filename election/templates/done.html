@@ -5,7 +5,8 @@
   <h1>投票完成</h1>
   <p>系統已於 <strong>{{ voted_at | dt }}</strong> 收到你的選票。</p>
   <p class="privacy">你的選票已匿名存放，系統無法得知這張票是誰投的。</p>
-  <a class="btn" href="{{ url_for('index') }}">回首頁</a>
+  <a class="btn primary big" id="next-voter" href="{{ url_for('index') }}">下一位投票</a>
+  <p class="muted small"><span id="auto-left">5</span> 秒後自動回到登入頁</p>
 </section>
 {% endblock %}
 {% block scripts %}
@@ -17,7 +18,17 @@
       if (k && k.indexOf('ballot:') === 0) sessionStorage.removeItem(k);
     }
   } catch (e) {}
-  // 公用投票機：10 秒後自動回到登入頁
-  setTimeout(function () { location.href = "{{ url_for('index') }}"; }, 10000);
+  // 公用投票機：5 秒後自動回到登入頁（用 replace，按返回鍵不會回到這一頁）
+  (function () {
+    var left = 5, out = document.getElementById('auto-left');
+    var t = setInterval(function () {
+      left -= 1;
+      out.textContent = Math.max(left, 0);
+      if (left <= 0) { clearInterval(t); location.replace("{{ url_for('index') }}"); }
+    }, 1000);
+    document.getElementById('next-voter').addEventListener('click', function (e) {
+      e.preventDefault(); clearInterval(t); location.replace(this.href);
+    });
+  })();
 </script>
 {% endblock %}

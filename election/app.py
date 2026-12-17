@@ -249,8 +249,17 @@ def create_app(config: Optional[dict] = None) -> Flask:
             flash(str(e), "error")
             return redirect(url_for("vote"))
 
-        # 投完立刻清掉登入狀態，下一位使用同一台裝置也看不到任何資訊
+        # 投完立刻清掉登入狀態，下一位使用同一台裝置也看不到任何資訊。
+        # 送出後「轉到」完成頁（而不是直接顯示），這樣在完成頁按 F5 不會跳出「確認重新提交表單」
         session.clear()
+        session["done_at"] = voted_at
+        return redirect(url_for("done"))
+
+    @app.get("/done")
+    def done():
+        voted_at = session.pop("done_at", None)
+        if not voted_at:  # 重新整理或直接開這個網址 → 回登入頁給下一位
+            return redirect(url_for("index"))
         return render_template("done.html", voted_at=voted_at)
 
     # ------------------------------------------------------------ 即時看板

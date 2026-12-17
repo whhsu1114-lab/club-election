@@ -134,7 +134,7 @@ def test_session_cleared_after_vote(setup):
     s = setup
     c = s["app"].test_client()
     login(c, "A1", s["codes"]["A1"])
-    r = c.post("/vote", data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": "abstain",
+    r = c.post("/vote", follow_redirects=True, data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": "abstain",
                               "_csrf": csrf(c, "/vote")})
     assert "投票完成" in r.get_data(as_text=True)
     with c.session_transaction() as sess:
@@ -167,7 +167,7 @@ def test_two_tabs_same_person(setup):
         login(t, "A1", s["codes"]["A1"])
     form = {f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"]}
     tokens = [csrf(t, "/vote") for t in tabs]
-    r1 = tabs[0].post("/vote", data={**form, "_csrf": tokens[0]})
+    r1 = tabs[0].post("/vote", follow_redirects=True, data={**form, "_csrf": tokens[0]})
     r2 = tabs[1].post("/vote", data={**form, "_csrf": tokens[1]}, follow_redirects=True)
     assert "投票完成" in r1.get_data(as_text=True)
     assert "每人只能投一次" in r2.get_data(as_text=True)
@@ -485,7 +485,7 @@ def test_reissue_code_lets_voter_vote_again(setup):
 
     v = s["app"].test_client()
     login(v, "A1", new_code)
-    r = v.post("/vote", data=_vote_form(s, v))
+    r = v.post("/vote", follow_redirects=True, data=_vote_form(s, v))
     assert "投票完成" in r.get_data(as_text=True)
 
 
@@ -505,7 +505,7 @@ def test_limit_zero_means_unlimited(setup):
     form = _vote_form(s, c)
     with c.session_transaction() as sess:
         sess["login_at"] = _age_login(s["conn"], "A1", 60)
-    assert "投票完成" in c.post("/vote", data=form).get_data(as_text=True)
+    assert "投票完成" in c.post("/vote", follow_redirects=True, data=form).get_data(as_text=True)
 
 
 # ---------------------------------------------------------------- 新功能 5：投票結束全部投票碼作廢
@@ -647,7 +647,7 @@ def test_checkin_generates_working_code(setup):
     assert codesfile_codes(s)["A1"] == code                                 # Excel 檔同步更新
     v = s["app"].test_client()
     login(v, "A1", code)
-    r = v.post("/vote", data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
+    r = v.post("/vote", follow_redirects=True, data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
                               "_csrf": csrf(v, "/vote")})
     assert "投票完成" in r.get_data(as_text=True)
 
@@ -803,7 +803,7 @@ def test_runoff_vote_page_through_web(setup):
     html = login(v, "A1", code).get_data(as_text=True)
     assert "決選選票" in html and "社長（決選）" in html and "副社長" not in html.split("決選選票")[1]
     form = db.get_ballot_form(s["conn"])[0]
-    r = v.post("/vote", data={f"position_{form['id']}": form["candidates"][0]["id"], "_csrf": csrf(v, "/vote")})
+    r = v.post("/vote", follow_redirects=True, data={f"position_{form['id']}": form["candidates"][0]["id"], "_csrf": csrf(v, "/vote")})
     assert "投票完成" in r.get_data(as_text=True)
 
 
@@ -939,7 +939,7 @@ def test_index_shows_login_after_voting(setup):
     s = setup
     c = s["app"].test_client()
     login(c, "A1", s["codes"]["A1"])
-    c.post("/vote", data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
+    c.post("/vote", follow_redirects=True, data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
                           "_csrf": csrf(c, "/vote")})
     assert c.get("/").status_code == 200             # 投完就不會再被帶回選票
 
@@ -948,7 +948,7 @@ def test_done_page_clears_draft(setup):
     s = setup
     c = s["app"].test_client()
     login(c, "A1", s["codes"]["A1"])
-    r = c.post("/vote", data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
+    r = c.post("/vote", follow_redirects=True, data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
                               "_csrf": csrf(c, "/vote")})
     assert "sessionStorage.removeItem" in r.get_data(as_text=True)
 
@@ -1194,3 +1194,29 @@ def test_admin_still_sees_recommendation_while_open(setup):
     html = _admin(s).get("/admin").get_data(as_text=True)
     section = html.split('id="recommend"')[1].split("</section>")[0]
     assert "★ 推薦" in section and "乙" in section
+
+
+
+# ---------------------------------------------------------------- 投完票換下一位：不用重新整理
+def test_vote_redirects_to_done_page_and_refresh_is_safe(setup):
+    s = setup
+    c = s["app"].test_client()
+    login(c, "A1", s["codes"]["A1"])
+    r = c.post("/vote", data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
+                              "_csrf": csrf(c, "/vote")})
+    assert r.status_code == 302 and r.headers["Location"].endswith("/done")   # 送出後轉頁
+    html = c.get("/done").get_data(as_text=True)
+    assert "投票完成" in html and "下一位投票" in html
+    r = c.get("/done")                                   # 在完成頁按 F5
+    assert r.status_code == 302 and r.headers["Location"].endswith("/")       # 直接回登入頁
+    assert "社員投票登入" in c.get("/").get_data(as_text=True)
+
+
+def test_next_voter_can_log_in_right_away(setup):
+    s = setup
+    c = s["app"].test_client()                           # 同一台裝置
+    login(c, "A1", s["codes"]["A1"])
+    c.post("/vote", follow_redirects=True, data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
+                                                 "_csrf": csrf(c, "/vote")})
+    html = login(c, "A2", s["codes"]["A2"]).get_data(as_text=True)
+    assert "社員A2" in html and "選票" in html
