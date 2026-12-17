@@ -309,7 +309,8 @@ def create_app(config: Optional[dict] = None) -> Flask:
         warn_codes_file()
         return render_template("admin.html", result=db.public_tally(conn), log=db.vote_log(conn),
                                vote_time_limit=db.vote_time_limit(conn),
-                               codes_path=codesfile.codes_path(conn), history=db.vote_history(conn))
+                               codes_path=codesfile.codes_path(conn), history=db.vote_history(conn),
+                               rec_positions=[p for p in db.get_positions(conn) if p["runoff_of"] is None])
 
     def warn_codes_file():
         if not codesfile.LAST["ok"]:
@@ -494,7 +495,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
         w.writerow(["職位", "候選人", "票數", "結果"])
         for p in res["positions"]:
             for c in p["candidates"]:
-                w.writerow([p["title"], c["name"] + ("（推薦）" if c["recommended"] else ""), c["votes"],
+                w.writerow([p["title"], c["name"] + ("（推薦）" if c.get("recommended") else ""), c["votes"],
                             "當選" if c["elected"] else ""])
             if p["candidates"]:
                 w.writerow([p["title"], "（棄權）", p["abstain"], ""])

@@ -1148,3 +1148,49 @@ def test_legacy_hide_setting_maps_to_live(tmp_path):
 def test_homepage_links_to_board_and_admin(setup):
     html = setup["app"].test_client().get("/").get_data(as_text=True)
     assert 'href="/board"' in html and 'href="/admin/login"' in html
+
+
+
+# ---------------------------------------------------------------- 推薦名單投票結束後才公布
+def _set_rec(s, cid):
+    s["conn"].execute("UPDATE candidates SET priority = 1 WHERE id = ?", (cid,))
+
+
+def test_ballot_does_not_show_recommendation(setup):
+    s = setup
+    _set_rec(s, s["c2"])
+    c = s["app"].test_client()
+    html = login(c, "A1", s["codes"]["A1"]).get_data(as_text=True)
+    assert "推薦" not in html.split("<main")[1]
+
+
+def test_recommendation_hidden_in_api_until_closed(setup):
+    s = setup
+    _set_rec(s, s["c2"])
+    for mode in ("sealed", "live", "periodic"):
+        db.set_setting(s["conn"], "results_mode", mode)
+        raw = s["app"].test_client().get("/api/results").get_data(as_text=True)
+        assert "recommended" not in raw and "priority" not in raw and "tiebreak\": true" not in raw
+    db.close_election(s["conn"])
+    data = s["app"].test_client().get("/api/results").get_json()
+    assert [c["recommended"] for c in data["positions"][0]["candidates"] if c["name"] == "乙"] == [True]
+
+
+def test_live_tie_does_not_reveal_recommended_while_open(setup):
+    s = setup
+    _set_rec(s, s["c2"])
+    db.set_setting(s["conn"], "results_mode", "live")
+    _tie_round1(s)
+    p = s["app"].test_client().get("/api/results").get_json()["positions"][0]
+    assert p["result"] == "tie" and p["winner"] is None           # 投票中只看到「目前同票」
+    db.close_election(s["conn"])
+    p = s["app"].test_client().get("/api/results").get_json()["positions"][0]
+    assert (p["result"], p["winner"], p["tiebreak"]) == ("elected", "乙", True)   # 開票後公布
+
+
+def test_admin_still_sees_recommendation_while_open(setup):
+    s = setup
+    _set_rec(s, s["c2"])
+    html = _admin(s).get("/admin").get_data(as_text=True)
+    section = html.split('id="recommend"')[1].split("</section>")[0]
+    assert "★ 推薦" in section and "乙" in section

@@ -88,24 +88,25 @@
   <h2>推薦候選人</h2>
   <p class="muted small">
     推薦候選人（例如上任社長推薦）在<strong>最高票同票</strong>時直接當選；票數照常計算，推薦不會增加票數。
+    <strong>推薦名單不會顯示在學生的選票和看板上，投票結束開票時才公布。</strong>
     同票者都沒有推薦、或都有推薦時，仍標示 TIE 並進行決選。
     {% if result.recommend_locked %}<strong>投票已經開始過，推薦已鎖定不能更改。</strong>{% else %}只能在第一次開始投票前設定。{% endif %}
   </p>
   <table>
     <tr><th>職位</th><th>候選人</th><th>推薦</th></tr>
-    {% for p in result.positions if not p.is_runoff %}
-      {% for c in p.candidates %}
+    {% for p in rec_positions %}
+      {% for c in p.candidates %}{% set c_rec = c.priority > 0 %}
         <tr><td>{{ p.title }}</td><td>{{ c.name }}</td>
           <td>
-            {% if c.recommended %}<span class="rec">★ 推薦</span>{% endif %}
+            {% if c_rec %}<span class="rec">★ 推薦</span>{% endif %}
             {% if not result.recommend_locked %}
               <form method="post" action="{{ url_for('admin_recommend') }}" class="inline">
                 <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
                 <input type="hidden" name="candidate_id" value="{{ c.id }}">
-                <input type="hidden" name="value" value="{{ '0' if c.recommended else '1' }}">
-                <button class="btn small-btn">{{ '取消推薦' if c.recommended else '設為推薦' }}</button>
+                <input type="hidden" name="value" value="{{ '0' if c_rec else '1' }}">
+                <button class="btn small-btn">{{ '取消推薦' if c_rec else '設為推薦' }}</button>
               </form>
-            {% elif not c.recommended %}—{% endif %}
+            {% elif not c_rec %}—{% endif %}
           </td></tr>
       {% endfor %}
     {% endfor %}

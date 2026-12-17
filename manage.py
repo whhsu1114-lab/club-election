@@ -145,7 +145,7 @@ def cmd_status(_args):
             res = "從缺"
         print(f"\n【{p['title']}】{res}")
         for c in p["candidates"]:
-            print(f"  {c['name'] + ('★' if c['recommended'] else ''):<10}{c['votes']:>5}")
+            print(f"  {c['name'] + ('★' if c.get('recommended') else ''):<10}{c['votes']:>5}")
         if p["candidates"]:
             print(f"  {'棄權':<10}{p['abstain']:>5}")
         else:

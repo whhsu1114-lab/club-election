@@ -636,6 +636,21 @@ def _maybe_take_snapshot(conn) -> None:
         raise
 
 
+def _hide_recommendations(positions: List[dict]) -> None:
+    """
+    投票結束前不公開誰是推薦候選人：拿掉推薦標記，
+    同票時「依推薦優先」的暫定結果也改回「目前同票」，否則等於透露了推薦對象。
+    """
+    for p in positions:
+        if p.get("tiebreak"):
+            p["result"], p["winner"], p["tiebreak"] = "tie", None, False
+            for c in p["candidates"]:
+                c["elected"] = False
+        for c in p["candidates"]:
+            c.pop("recommended", None)
+            c.pop("priority", None)
+
+
 def public_tally(conn) -> dict:
     """
     給看板、後台、API、CSV、指令使用的開票結果（投票結束後一律完整公開）。
@@ -654,6 +669,8 @@ def public_tally(conn) -> dict:
     res.update(results_mode=mode, hide_live_results=mode != "live", results_hidden=False,
                snapshot=None, periodic_interval=periodic_interval(conn),
                periodic_min_batch=periodic_min_batch(conn), first_update_at="")
+    if res["status"] != "closed":
+        _hide_recommendations(res["positions"])   # 推薦名單等投票結束、開票時才公布
     if res["status"] != "open" or mode == "live":
         return res
 
@@ -662,6 +679,7 @@ def public_tally(conn) -> dict:
         snap_at = get_setting(conn, "snapshot_at")
         if snap_at:
             res["positions"] = json.loads(get_setting(conn, "snapshot_json"))
+            _hide_recommendations(res["positions"])
             res["snapshot"] = {
                 "at": snap_at,
                 "ballots": int(get_setting(conn, "snapshot_ballots") or 0),
@@ -676,7 +694,7 @@ def public_tally(conn) -> dict:
         {"id": p["id"], "title": p["title"], "round": p["round"], "runoff_of": p["runoff_of"],
          "is_runoff": p["is_runoff"], "current": p["current"], "no_candidates": p["no_candidates"],
          # 依原本名單順序（候選人 ID）排列。不能沿用依票數排序的順序，否則排名本身就會洩漏誰領先
-         "candidates": [{"id": c["id"], "name": c["name"], "recommended": c["recommended"]}
+         "candidates": [{"id": c["id"], "name": c["name"]}
                         for c in sorted(p["candidates"], key=lambda c: c["id"])]}
         for p in res["positions"]
     ]
