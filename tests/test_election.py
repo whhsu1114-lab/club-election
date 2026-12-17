@@ -980,10 +980,10 @@ def test_admin_cannot_see_counts_while_open(setup):
         db.cast_vote(s["conn"], f"A{i+1}", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
     c = _admin(s)
     html = c.get("/admin").get_data(as_text=True)
-    assert "投票進行中，不公開各候選人票數" in html
+    assert "投票進行中，目前不公開各候選人票數" in html
     assert "當選：甲" not in html and "<td>3</td>" not in html
     r = c.get("/admin/results.csv", follow_redirects=True)
-    assert "投票結束後才能下載開票結果" in r.get_data(as_text=True)
+    assert "投票結束後才能下載" in r.get_data(as_text=True)
     status = c.get("/admin/results.csv")
     assert status.status_code == 302
 
@@ -992,7 +992,7 @@ def test_cannot_toggle_hiding_while_open(setup):
     s = setup
     c = _admin(s)
     r = c.post("/admin/status", data={"action": "hide_off", "_csrf": csrf(c, "/admin")}, follow_redirects=True)
-    assert "投票進行中不能切換" in r.get_data(as_text=True)
+    assert "投票進行中不能變更公布方式" in r.get_data(as_text=True)
     assert db.hide_live_results(s["conn"])
 
 
@@ -1029,3 +1029,116 @@ def test_hidden_view_order_does_not_reveal_leader(setup):
     assert [c["name"] for c in data["positions"][0]["candidates"]] == ["甲", "乙"]
     html = _admin(s).get("/admin").get_data(as_text=True)
     assert html.index("甲") < html.index("乙")
+
+
+
+# ---------------------------------------------------------------- 新功能 12：定時公布進度
+def _periodic_setup(tmp_path, members=12):
+    path = str(tmp_path / "p.db")
+    app = create_app({"DATABASE": path, "TESTING": True, "ADMIN_PASSWORD": "admin123"})
+    conn = db.connect(path)
+    p = db.add_position(conn, "社長")
+    a = db.add_candidate(conn, p, "甲")
+    b = db.add_candidate(conn, p, "乙")
+    for i in range(members):
+        db.add_member(conn, f"M{i:02d}", "x", code="AAAAAAAA")
+    db.open_election(conn)
+    return app, conn, p, a, b
+
+
+def _age(conn, key, minutes):
+    from datetime import timedelta
+    t = (db.clock.now() - timedelta(minutes=minutes)).isoformat(timespec="milliseconds")
+    db.set_setting(conn, key, t)
+
+
+def _api(app):
+    return app.test_client().get("/api/results").get_json()
+
+
+def test_periodic_is_default_and_hidden_before_first_interval(tmp_path):
+    app, conn, p, a, b = _periodic_setup(tmp_path)
+    assert db.results_mode(conn) == "periodic"
+    for i in range(6):
+        db.cast_vote(conn, f"M{i:02d}", {p: a})
+    d = _api(app)
+    assert d["results_hidden"] and d["snapshot"] is None and d["first_update_at"]   # 還沒滿 10 分鐘
+
+
+def test_periodic_waits_for_min_batch(tmp_path):
+    app, conn, p, a, b = _periodic_setup(tmp_path)
+    _age(conn, "opened_at", 11)                      # 已滿 10 分鐘
+    for i in range(4):                               # 但只有 4 張 < 5
+        db.cast_vote(conn, f"M{i:02d}", {p: a})
+    assert _api(app)["results_hidden"]
+    db.cast_vote(conn, "M04", {p: b})                # 第 5 張 → 可以公布
+    d = _api(app)
+    assert not d["results_hidden"] and d["snapshot"]["ballots"] == 5
+    votes = {c["name"]: c["votes"] for c in d["positions"][0]["candidates"]}
+    assert votes == {"甲": 4, "乙": 1}
+
+
+def test_periodic_snapshot_frozen_until_next_window(tmp_path):
+    app, conn, p, a, b = _periodic_setup(tmp_path)
+    _age(conn, "opened_at", 11)
+    for i in range(5):
+        db.cast_vote(conn, f"M{i:02d}", {p: a})
+    first = _api(app)["snapshot"]
+    for i in range(5, 11):                           # 再投 6 張，但還沒到下一個 10 分鐘
+        db.cast_vote(conn, f"M{i:02d}", {p: b})
+    d = _api(app)
+    assert d["snapshot"] == first
+    assert {c["name"]: c["votes"] for c in d["positions"][0]["candidates"]} == {"甲": 5, "乙": 0}
+    assert d["voted"] == 11                          # 投票人數仍即時更新
+    _age(conn, "snapshot_at", 10.5)                  # 下一個 10 分鐘到了
+    d = _api(app)
+    assert d["snapshot"]["ballots"] == 11
+    assert {c["name"]: c["votes"] for c in d["positions"][0]["candidates"]} == {"甲": 5, "乙": 6}
+
+
+def test_periodic_small_window_is_skipped(tmp_path):
+    """10 分鐘內只有 1 人投票 → 不公布，避免從前後差距看出他投給誰"""
+    app, conn, p, a, b = _periodic_setup(tmp_path)
+    _age(conn, "opened_at", 11)
+    for i in range(5):
+        db.cast_vote(conn, f"M{i:02d}", {p: a})
+    _api(app)
+    _age(conn, "snapshot_at", 15)
+    db.cast_vote(conn, "M05", {p: b})                # 只有 1 張新票
+    d = _api(app)
+    assert d["snapshot"]["ballots"] == 5             # 仍是舊進度
+    assert {c["name"]: c["votes"] for c in d["positions"][0]["candidates"]}["乙"] == 0
+
+
+def test_periodic_full_results_after_close_and_reset_on_reopen(tmp_path):
+    app, conn, p, a, b = _periodic_setup(tmp_path)
+    _age(conn, "opened_at", 11)
+    for i in range(6):
+        db.cast_vote(conn, f"M{i:02d}", {p: b})
+    _api(app)
+    db.cast_vote(conn, "M06", {p: a})
+    db.close_election(conn)
+    d = _api(app)
+    assert d["snapshot"] is None and not d["results_hidden"]
+    assert {c["name"]: c["votes"] for c in d["positions"][0]["candidates"]} == {"甲": 1, "乙": 6}
+    db.open_election(conn)
+    assert db.get_setting(conn, "snapshot_at") == ""  # 重新開始投票，進度從頭計算
+
+
+def test_admin_set_results_mode(tmp_path):
+    app, conn, p, a, b = _periodic_setup(tmp_path)
+    db.close_election(conn)
+    c = app.test_client()
+    c.post("/admin/login", data={"password": "admin123", "_csrf": csrf(c, "/admin/login")})
+    r = c.post("/admin/status", data={"action": "results_mode", "mode": "periodic", "periodic_interval": "15",
+                                      "periodic_min_batch": "8", "_csrf": csrf(c, "/admin")}, follow_redirects=True)
+    assert "每 15 分鐘" in r.get_data(as_text=True) and "至少累積 8 張" in r.get_data(as_text=True)
+    assert db.periodic_interval(conn) == 15 and db.periodic_min_batch(conn) == 8
+    c.post("/admin/status", data={"action": "results_mode", "mode": "sealed", "_csrf": csrf(c, "/admin")})
+    assert db.results_mode(conn) == "sealed"
+
+
+def test_legacy_hide_setting_maps_to_live(tmp_path):
+    app, conn, *_ = _periodic_setup(tmp_path)
+    db.set_setting(conn, "hide_live_results", "0")
+    assert db.results_mode(conn) == "live"

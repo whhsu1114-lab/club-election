@@ -114,16 +114,30 @@
 
 <section class="card">
   <h2>投票隱私：開票時機</h2>
-  <form method="post" action="{{ url_for('admin_status') }}">
+  <p class="muted small">投票人數少時，把「誰在何時投票」和「哪位候選人剛好多一票」對照，就能反推投票內容。
+     不管選哪一種，投票結束後都會立即完整開票。</p>
+  <form method="post" action="{{ url_for('admin_status') }}" class="mode-form">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    {% if result.hide_live_results %}
-      <p><strong class="ok">投票期間不公開票數（建議）</strong>：投票中看板只顯示投票人數，結束後立即開票。</p>
-      {% if result.status != 'open' %}<button class="btn" name="action" value="hide_off">改成即時公開票數</button>{% endif %}
-    {% else %}
-      <p><strong class="warn">投票期間即時公開票數</strong>：人數少時，可能被對照投票時間反推出個人選擇。</p>
-      {% if result.status != 'open' %}<button class="btn primary" name="action" value="hide_on">改成結束後才開票（建議）</button>{% endif %}
-    {% endif %}
-    {% if result.status == 'open' %}<p class="muted small">投票進行中不能切換。</p>{% endif %}
+    <input type="hidden" name="action" value="results_mode">
+    {% set locked = result.status == 'open' %}
+    <label class="mode-option">
+      <input type="radio" name="mode" value="periodic" {{ 'checked' if result.results_mode == 'periodic' }} {{ 'disabled' if locked }}>
+      <span><strong>定時公布進度</strong>：每
+        <input type="number" name="periodic_interval" value="{{ '%g' % result.periodic_interval }}" min="1" step="1" class="short" {{ 'disabled' if locked }}> 分鐘公布一次，
+        且距離上次公布至少累積
+        <input type="number" name="periodic_min_batch" value="{{ result.periodic_min_batch }}" min="1" step="1" class="short" {{ 'disabled' if locked }}> 張新票（不夠就延後）。
+        <span class="muted small">可大幅降低被反推的機會，但「最後一次公布到結束」之間投票的人，仍可能從最終結果反推出來。</span></span>
+    </label>
+    <label class="mode-option">
+      <input type="radio" name="mode" value="sealed" {{ 'checked' if result.results_mode == 'sealed' }} {{ 'disabled' if locked }}>
+      <span><strong>結束才開票</strong>：投票中完全不公開票數。<span class="muted small">隱私最好，人數少時建議使用。</span></span>
+    </label>
+    <label class="mode-option">
+      <input type="radio" name="mode" value="live" {{ 'checked' if result.results_mode == 'live' }} {{ 'disabled' if locked }}>
+      <span><strong>即時公開</strong>：每張票立刻顯示。<span class="warn small">人數少時容易被反推，只建議人數很多時使用。</span></span>
+    </label>
+    {% if locked %}<p class="muted small">投票進行中不能變更公布方式。</p>
+    {% else %}<button class="btn">儲存公布方式</button>{% endif %}
   </form>
 </section>
 
@@ -134,11 +148,20 @@
      {% if result.consistent %}<span class="ok">✓ 人數與票數一致</span>
      {% else %}<span class="warn">⚠ 人數與票數不一致！</span>{% endif %}
   </p>
+  {% if result.snapshot %}
+    <div class="notice snapshot-note-admin">
+      📊 <strong>定時公布的進度</strong>：票數統計至 {{ result.snapshot.at | dt }}（共 {{ result.snapshot.ballots }} 張選票）。
+      下次更新最快 {{ (result.snapshot.next_at | dt)[11:16] }}，且需再累積 {{ result.periodic_min_batch }} 張新票。管理員看到的也是這份進度。
+    </div>
+  {% endif %}
   {% if result.results_hidden %}
     <div class="notice hidden-results">
-      🔒 <strong>投票進行中，不公開各候選人票數</strong>（管理員也看不到）。<br>
-      投票人數少時，把「誰在何時投票」和「哪位候選人剛多一票」對照，就能反推投票內容，
-      所以等投票結束後才開票。結束後這裡和看板會立即顯示完整結果。
+      🔒 <strong>投票進行中，目前不公開各候選人票數</strong>（管理員也看不到）。<br>
+      {% if result.results_mode == 'periodic' %}
+        第一次進度最快 {{ (result.first_update_at | dt)[11:16] }} 公布（需累積至少 {{ result.periodic_min_batch }} 張選票）。
+      {% else %}
+        投票結束後這裡和看板會立即顯示完整結果。
+      {% endif %}
     </div>
     {% for p in result.positions if p.current %}
       <p><strong>{{ p.title }}</strong>：

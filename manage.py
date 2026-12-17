@@ -123,8 +123,10 @@ def cmd_status(_args):
     if r["round"] > 1:
         print(f"目前是第 {r['round']} 輪（同票決選）")
     if r["results_hidden"]:
-        print("\n投票進行中，為了保護投票隱私不公開各候選人票數，投票結束後即可查看。")
+        print("\n投票進行中，為了保護投票隱私目前不公開各候選人票數，投票結束後即可查看。")
         return
+    if r["snapshot"]:
+        print(f"\n（定時公布的進度：票數統計至 {r['snapshot']['at'][11:16]}，共 {r['snapshot']['ballots']} 張選票）")
     for p in r["positions"]:
         if p["substitute"]:
             res = (("暫定" if p["substitute_provisional"] else "") + f"遞補：{p['winner']}（原參選{p['substitute_from']}）"

@@ -175,3 +175,13 @@ details { margin-top: 1rem; }
 .sealed-note { text-align: center; font-size: 1.4rem; background: #1a2131; border-radius: 12px;
                padding: .9rem; margin-bottom: 1.25rem; color: #c9d6ff; }
 .bar-track.sealed { background: repeating-linear-gradient(45deg, #1f2738 0 10px, #182030 10px 20px); }
+
+/* ---------- 定時公布 ---------- */
+.snapshot-note { text-align: center; font-size: 1.25rem; background: #23305a; color: #dfe6ff;
+                 border-radius: 12px; padding: .8rem; margin-bottom: 1.25rem; }
+.snapshot-note .small { display: block; font-size: .95rem; opacity: .75; margin-top: .2rem; }
+.snapshot-note-admin { border-left: 4px solid var(--primary); margin-bottom: 1rem; }
+.mode-form .mode-option { display: flex; gap: .6rem; align-items: flex-start; font-weight: 400;
+                          padding: .6rem; border: 1px solid var(--border); border-radius: 8px; margin-bottom: .5rem; }
+.mode-form .mode-option input[type=radio] { margin-top: .35rem; }
+.mode-form input.short { width: 4rem; }

@@ -1,4 +1,5 @@
 """資料庫存取層：投票的核心邏輯（身分驗證、無記名、防重複投票、開票、遞補）都在這裡。"""
+import json
 import secrets
 import sqlite3
 from datetime import datetime, timedelta
@@ -89,6 +90,7 @@ def open_election(conn, minutes: Optional[float] = None) -> None:
     set_setting(conn, "opened_at", clock.now_iso())
     set_setting(conn, "closed_at", "")
     set_setting(conn, "ends_at", _iso_after(minutes) if minutes else "")
+    reset_snapshot(conn)  # 新的一次投票，進度快照從頭開始
 
 
 def extend_election(conn, minutes: float) -> None:
@@ -562,25 +564,114 @@ def tally(conn) -> dict:
     }
 
 
+# ---------------------------------------------------------------- 投票期間公布進度的方式
+RESULTS_MODES = ("periodic", "sealed", "live")
+
+
+def results_mode(conn) -> str:
+    """
+    投票進行中如何公布票數：
+      periodic = 定時公布（預設）：每隔一段時間公布一次進度，且距離上次公布至少累積 N 張新票
+      sealed   = 結束才開票：投票中完全不公開
+      live     = 即時公開：每張票立刻顯示（人數少時可能被反推投票內容）
+    """
+    mode = get_setting(conn, "results_mode")
+    if mode in RESULTS_MODES:
+        return mode
+    return "live" if get_setting(conn, "hide_live_results") == "0" else "periodic"  # 舊版設定相容
+
+
 def hide_live_results(conn) -> bool:
-    return get_setting(conn, "hide_live_results") != "0"
+    return results_mode(conn) != "live"
+
+
+def periodic_interval(conn) -> float:
+    try:
+        return max(1.0, float(get_setting(conn, "periodic_interval") or 10))
+    except ValueError:
+        return 10.0
+
+
+def periodic_min_batch(conn) -> int:
+    try:
+        return max(1, int(get_setting(conn, "periodic_min_batch") or 5))
+    except ValueError:
+        return 5
+
+
+def _parse_iso(iso: str) -> datetime:
+    return datetime.strptime(iso[:23], "%Y-%m-%dT%H:%M:%S.%f").replace(tzinfo=clock.TZ)
+
+
+def _iso_plus(iso: str, minutes: float) -> str:
+    return (_parse_iso(iso) + timedelta(minutes=minutes)).isoformat(timespec="milliseconds")
+
+
+def reset_snapshot(conn) -> None:
+    for key in ("snapshot_json", "snapshot_at", "snapshot_ballots"):
+        set_setting(conn, key, "")
+
+
+def _maybe_take_snapshot(conn) -> None:
+    """
+    定時公布：距離上次公布（或開始投票）已滿 N 分鐘，而且這段期間至少累積 K 張新票，
+    才拍下一份新的「進度快照」。不夠 K 張就繼續等，避免某段時間只有 1、2 個人投票時，
+    從前後兩次公布的差距看出他們投給誰。
+    快照在排他交易裡拍，確保票數與選票張數一致。
+    """
+    base = get_setting(conn, "snapshot_at") or get_setting(conn, "opened_at")
+    if not base or clock.now_iso() < _iso_plus(base, periodic_interval(conn)):
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        full = tally(conn)
+        last_n = int(get_setting(conn, "snapshot_ballots") or 0)
+        if full["status"] == "open" and full["ballots"] - last_n >= periodic_min_batch(conn):
+            set_setting(conn, "snapshot_json", json.dumps(full["positions"], ensure_ascii=False))
+            set_setting(conn, "snapshot_at", clock.now_iso())
+            set_setting(conn, "snapshot_ballots", str(full["ballots"]))
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
 
 
 def public_tally(conn) -> dict:
     """
-    給看板、後台、API、CSV 使用的開票結果。
+    給看板、後台、API、CSV、指令使用的開票結果（投票結束後一律完整公開）。
 
-    投票進行中（且開啟「投票期間不公開票數」）時，伺服器直接把各候選人的票數、棄權數、
-    領先者、當選與遞補結果全部拿掉，只留下投票人數與投票率。
+    投票進行中依「公布方式」處理，而且是在伺服器端處理（不只是畫面隱藏）：
+      live     → 完整即時票數
+      sealed   → 拿掉所有票數、領先者、當選與遞補結果，只留投票人數與投票率
+      periodic → 回傳最近一次「進度快照」的票數；還沒有快照時同 sealed
     原因：投票人數少時，觀察者可以把「某人幾點投票」（現場觀察或後台時間紀錄）
     和「看板上哪位候選人剛好多一票」對照，反推出這個人投給誰。
-    投票一結束就回傳完整結果（即時開票）。
     """
+    mode = results_mode(conn)
+    if mode == "periodic" and current_status(conn) == "open":
+        _maybe_take_snapshot(conn)
     res = tally(conn)
-    res["hide_live_results"] = hide_live_results(conn)
-    res["results_hidden"] = res["status"] == "open" and res["hide_live_results"]
-    if not res["results_hidden"]:
+    res.update(results_mode=mode, hide_live_results=mode != "live", results_hidden=False,
+               snapshot=None, periodic_interval=periodic_interval(conn),
+               periodic_min_batch=periodic_min_batch(conn), first_update_at="")
+    if res["status"] != "open" or mode == "live":
         return res
+
+    res["unresolved_ties"], res["can_runoff"] = [], False
+    if mode == "periodic":
+        snap_at = get_setting(conn, "snapshot_at")
+        if snap_at:
+            res["positions"] = json.loads(get_setting(conn, "snapshot_json"))
+            res["snapshot"] = {
+                "at": snap_at,
+                "ballots": int(get_setting(conn, "snapshot_ballots") or 0),
+                "next_at": _iso_plus(snap_at, res["periodic_interval"]),
+            }
+            return res
+        opened = get_setting(conn, "opened_at")
+        res["first_update_at"] = _iso_plus(opened, res["periodic_interval"]) if opened else ""
+
+    res["results_hidden"] = True
     res["positions"] = [
         {"id": p["id"], "title": p["title"], "round": p["round"], "runoff_of": p["runoff_of"],
          "is_runoff": p["is_runoff"], "current": p["current"], "no_candidates": p["no_candidates"],
@@ -589,7 +680,6 @@ def public_tally(conn) -> dict:
                         for c in sorted(p["candidates"], key=lambda c: c["id"])]}
         for p in res["positions"]
     ]
-    res["unresolved_ties"], res["can_runoff"] = [], False
     return res
 
 
@@ -644,7 +734,8 @@ def create_runoffs(conn) -> List[str]:
                                  (pid, c["name"], intro, prio))
             created.append(title)
         for key, value in (("round", str(new_round)), ("status", "pending"), ("opened_at", ""),
-                           ("closed_at", ""), ("ends_at", "")):
+                           ("closed_at", ""), ("ends_at", ""), ("snapshot_json", ""),
+                           ("snapshot_at", ""), ("snapshot_ballots", "")):
             set_setting(conn, key, value)
         conn.execute("COMMIT")
     except BaseException:

@@ -19,6 +19,9 @@
     if (p.result === 'elected' && p.via_runoff) {
       return '<div class="result win">🏆 當選：' + esc(p.winner) + ' <small>（TIE 後經決選勝出）</small></div>';
     }
+    if (p.result === 'tie' && !closed) {
+      return '<div class="result tie">目前同票：' + p.tied.map(esc).join('、') + '</div>';
+    }
     if (p.result === 'tie') {
       // 同票：明確標示 TIE，不指定任何人當選
       return '<div class="result tiebig">TIE 同票待決：' + p.tied.map(esc).join('、') +
@@ -54,7 +57,23 @@
     $('turnout-fill').style.width = d.turnout + '%';
     $('consistency').hidden = d.consistent;
 
-    $('hidden-note').hidden = !d.results_hidden;
+    function hhmm(iso) {
+      return new Date(iso).toLocaleTimeString('zh-TW', { hour12: false, timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' });
+    }
+    var hn = $('hidden-note'), sn = $('snapshot-note');
+    hn.hidden = !d.results_hidden;
+    if (d.results_hidden) {
+      hn.textContent = d.results_mode === 'periodic' && d.first_update_at
+        ? '🔒 為保護投票隱私，每 ' + d.periodic_interval + ' 分鐘公布一次進度（至少累積 ' +
+          d.periodic_min_batch + ' 張新票），第一次最快 ' + hhmm(d.first_update_at) + ' 公布'
+        : '🔒 為保護投票隱私，投票進行中不公開票數，投票結束後立即開票';
+    }
+    sn.hidden = !d.snapshot;
+    if (d.snapshot) {
+      sn.innerHTML = '📊 目前顯示的是 <strong>' + hhmm(d.snapshot.at) + '</strong> 的進度（共 ' +
+        d.snapshot.ballots + ' 張選票）· 下次更新最快 ' + hhmm(d.snapshot.next_at) +
+        '<span class="small">（需再累積 ' + d.periodic_min_batch + ' 張新票）· 最終結果以投票結束開票為準</span>';
+    }
     if (d.results_hidden) {
       // 投票進行中：伺服器不提供票數，只列出候選人
       $('positions').innerHTML = d.positions.filter(function (p) { return p.current; }).map(function (p) {
@@ -71,14 +90,16 @@
       return;
     }
 
+    // 定時公布時，票數是快照當時的數字，百分比也要用快照當時的選票數來算
+    var base = d.snapshot ? d.snapshot.ballots : d.ballots;
     var html = d.positions.map(function (p) {
-      var max = Math.max(1, d.ballots);
+      var max = Math.max(1, base);
       var rows;
       if (p.no_candidates) {
         rows = '<div class="muted">此職位無人參選' + (closed ? '' : '，投票結束後由落選者遞補') + '</div>';
       } else {
         rows = p.candidates.map(function (c) {
-          var pct = d.ballots ? Math.round(c.votes / d.ballots * 1000) / 10 : 0;
+          var pct = base ? Math.round(c.votes / base * 1000) / 10 : 0;
           var hi = closed ? c.elected : c.leading;
           return '<div class="bar-row' + (hi ? ' leading' : '') + '">' +
             '<div class="bar-name">' + esc(c.name) + (c.recommended ? ' <span class="rec">★</span>' : '') + '</div>' +

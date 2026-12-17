@@ -339,13 +339,24 @@ def create_app(config: Optional[dict] = None) -> Flask:
         elif action == "checkin_off":
             db.set_setting(conn, "require_checkin", "0")
             flash("已關閉現場簽到要求", "ok")
-        elif action in ("hide_on", "hide_off"):
+        elif action in ("results_mode", "hide_on", "hide_off"):
             if db.current_status(conn) == "open":
-                flash("投票進行中不能切換，避免中途查看票數", "error")
+                flash("投票進行中不能變更公布方式，避免中途查看票數", "error")
             else:
-                db.set_setting(conn, "hide_live_results", "1" if action == "hide_on" else "0")
-                flash("已設定：投票期間不公開票數，結束後才開票" if action == "hide_on"
-                      else "已設定：投票期間即時公開票數（人數少時可能被反推投票內容）", "ok")
+                mode = {"hide_on": "sealed", "hide_off": "live"}.get(action) or request.form.get("mode", "")
+                if mode in db.RESULTS_MODES:
+                    db.set_setting(conn, "results_mode", mode)
+                interval = _to_float(request.form.get("periodic_interval", ""))
+                batch = _to_int(request.form.get("periodic_min_batch", ""))
+                if interval and interval >= 1:
+                    db.set_setting(conn, "periodic_interval", f"{interval:g}")
+                if batch and batch >= 1:
+                    db.set_setting(conn, "periodic_min_batch", str(batch))
+                m = db.results_mode(conn)
+                flash({"periodic": f"已設定：定時公布進度（每 {db.periodic_interval(conn):g} 分鐘，"
+                                   f"且至少累積 {db.periodic_min_batch(conn)} 張新票）",
+                       "sealed": "已設定：投票期間不公開票數，結束後才開票",
+                       "live": "已設定：投票期間即時公開票數（人數少時可能被反推投票內容）"}[m], "ok")
         elif action == "set_limit":
             minutes = _to_float(request.form.get("vote_time_limit", ""))
             if minutes is not None and minutes >= 0:
@@ -474,8 +485,8 @@ def create_app(config: Optional[dict] = None) -> Flask:
     @admin_required
     def admin_results_csv():
         res = db.public_tally(get_db())
-        if res["results_hidden"]:
-            flash("投票進行中不公開票數，投票結束後才能下載開票結果", "error")
+        if res["status"] == "open" and res["results_mode"] != "live":
+            flash("投票進行中不提供完整開票結果，投票結束後才能下載", "error")
             return redirect(url_for("admin"))
         buf = io.StringIO()
         buf.write("﻿")
