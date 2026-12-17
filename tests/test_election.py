@@ -832,3 +832,80 @@ def test_substitution_provisional_while_tie_pending():
     ps2 = [_pos("社長", ("甲", 4), ("乙", 3)), _pos("副社長", ("丙", 4), ("丁", 3)), _pos("公關")]
     db._decide_results(ps2)
     assert ps2[2]["winner"] == "乙" and not ps2[2]["substitute_provisional"]
+
+
+
+# ---------------------------------------------------------------- 新功能 9：推薦候選人同票優先
+def test_recommended_wins_tie():
+    ps = [{"title": "社長", "candidates": [{"name": "甲", "votes": 5, "priority": 0},
+                                          {"name": "乙", "votes": 5, "priority": 1}]}]
+    db._decide_results(ps)
+    assert (ps[0]["result"], ps[0]["winner"], ps[0]["tiebreak"]) == ("elected", "乙", True)
+
+
+def test_recommended_does_not_add_votes():
+    ps = [{"title": "社長", "candidates": [{"name": "甲", "votes": 6, "priority": 0},
+                                          {"name": "乙", "votes": 5, "priority": 1}]}]
+    db._decide_results(ps)
+    assert ps[0]["winner"] == "甲" and not ps[0]["tiebreak"]     # 票多的人照樣當選
+
+
+def test_tie_without_or_with_both_recommended_still_tie():
+    for prios in ((0, 0), (1, 1)):
+        ps = [{"title": "社長", "candidates": [{"name": "甲", "votes": 5, "priority": prios[0]},
+                                              {"name": "乙", "votes": 5, "priority": prios[1]}]}]
+        db._decide_results(ps)
+        assert ps[0]["result"] == "tie" and ps[0]["winner"] is None
+
+
+def test_recommended_tiebreak_end_to_end(setup):
+    s = setup
+    # 乙 推薦（模擬開始投票前就已設定；fixture 已開始投票所以直接寫入）
+    s["conn"].execute("UPDATE candidates SET priority = 1 WHERE id = ?", (s["c2"],))
+    _tie_round1(s)                                            # 甲 1、乙 1
+    db.close_election(s["conn"])
+    res = db.tally(s["conn"])
+    p = _by_title(res)["社長"]
+    assert (p["result"], p["winner"], p["tiebreak"]) == ("elected", "乙", True)
+    assert not res["unresolved_ties"] and not res["can_runoff"]   # 不需要決選
+    c = _admin(s)
+    assert "依推薦優先當選" in c.get("/admin/results.csv").get_data(as_text=True)
+
+
+def test_recommend_locked_after_voting_starts(setup):
+    s = setup                                                   # fixture 已經開始投票
+    assert db.recommend_locked(s["conn"])
+    with pytest.raises(db.RecommendLocked):
+        db.set_recommended(s["conn"], s["c1"], True)
+    c = _admin(s)
+    r = c.post("/admin/recommend", data={"candidate_id": s["c1"], "value": "1", "_csrf": csrf(c, "/admin")},
+               follow_redirects=True)
+    assert "不能再更改推薦" in r.get_data(as_text=True)
+
+
+def test_recommend_via_admin_before_voting(tmp_path):
+    path = str(tmp_path / "r.db")
+    app = create_app({"DATABASE": path, "TESTING": True, "ADMIN_PASSWORD": "admin123"})
+    conn = db.connect(path)
+    p = db.add_position(conn, "社長")
+    a = db.add_candidate(conn, p, "甲")
+    assert not db.recommend_locked(conn)
+    c = app.test_client()
+    c.post("/admin/login", data={"password": "admin123", "_csrf": csrf(c, "/admin/login")})
+    r = c.post("/admin/recommend", data={"candidate_id": a, "value": "1", "_csrf": csrf(c, "/admin")},
+               follow_redirects=True)
+    assert "已設定 甲 為推薦候選人" in r.get_data(as_text=True)
+    assert db.get_positions(conn)[0]["candidates"][0]["priority"] == 1
+
+
+def test_import_candidates_recommended_column(tmp_path, monkeypatch):
+    import subprocess, sys, os
+    csvp = tmp_path / "c.csv"
+    csvp.write_text("position,name,intro,recommended\n社長,甲,,\n社長,乙,,是\n", encoding="utf-8-sig")
+    env = dict(os.environ, ELECTION_DB=str(tmp_path / "m.db"))
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    subprocess.run([sys.executable, os.path.join(root, "manage.py"), "import-candidates", str(csvp)],
+                   check=True, env=env, cwd=root, capture_output=True)
+    conn = db.connect(str(tmp_path / "m.db"))
+    cands = {c["name"]: c["priority"] for c in db.get_positions(conn)[0]["candidates"]}
+    assert cands == {"甲": 0, "乙": 1}

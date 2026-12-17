@@ -58,6 +58,9 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE positions ADD COLUMN round INTEGER NOT NULL DEFAULT 1")
     if "runoff_of" not in cols:
         conn.execute("ALTER TABLE positions ADD COLUMN runoff_of INTEGER")
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(candidates)")}
+    if "priority" not in cols:
+        conn.execute("ALTER TABLE candidates ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(ballots)")}
     if "round" not in cols:
         conn.execute("ALTER TABLE ballots ADD COLUMN round INTEGER NOT NULL DEFAULT 1")
@@ -301,12 +304,31 @@ def add_position(conn, title: str, sort_order: int = 0) -> int:
     return cur.lastrowid
 
 
-def add_candidate(conn, position_id: int, name: str, intro: str = "") -> int:
+def add_candidate(conn, position_id: int, name: str, intro: str = "", recommended: bool = False) -> int:
     cur = conn.execute(
-        "INSERT INTO candidates (position_id, name, intro) VALUES (?, ?, ?)",
-        (position_id, name, intro),
+        "INSERT INTO candidates (position_id, name, intro, priority) VALUES (?, ?, ?, ?)",
+        (position_id, name, intro, 1 if recommended else 0),
     )
     return cur.lastrowid
+
+
+class RecommendLocked(Exception):
+    """投票已經開始過，不能再更改推薦"""
+
+
+def recommend_locked(conn) -> bool:
+    """
+    推薦只能在第一次開始投票前設定。投票開始後就鎖住，
+    避免開票時看到同票，才臨時把某人改成推薦。
+    """
+    return bool(get_setting(conn, "opened_at")) or current_round(conn) > 1 or \
+        conn.execute("SELECT COUNT(*) FROM ballots").fetchone()[0] > 0
+
+
+def set_recommended(conn, candidate_id: int, recommended: bool) -> None:
+    if recommend_locked(conn):
+        raise RecommendLocked()
+    conn.execute("UPDATE candidates SET priority = ? WHERE id = ?", (1 if recommended else 0, candidate_id))
 
 
 def get_positions(conn) -> List[dict]:
@@ -317,7 +339,7 @@ def get_positions(conn) -> List[dict]:
     result = []
     for p in positions:
         cands = conn.execute(
-            "SELECT id, name, intro FROM candidates WHERE position_id = ? ORDER BY id",
+            "SELECT id, name, intro, priority FROM candidates WHERE position_id = ? ORDER BY id",
             (p["id"],),
         ).fetchall()
         result.append({"id": p["id"], "title": p["title"], "round": p["round"],
@@ -396,8 +418,10 @@ def _decide_results(positions: List[dict]) -> None:
       result = "elected"（當選）/ "tie"（TIE 同票待決）/ "vacant"（無人參選或無人得票）
       winner = 當選人姓名
 
-    同票規則（Run-off）：
-      最高票有兩人以上同票時，系統「不會」自動指定當選人，而是標示 TIE（同票待決），
+    同票規則：
+      1. 推薦優先：最高票同票時，如果同票者中「只有一位」是推薦候選人（例如上任社長推薦），
+         就由他直接當選（tiebreak = True）。推薦只影響同票，不會讓票數變多。
+      2. 決選（Run-off）：同票者都沒有推薦、或都有推薦時，系統「不會」自動指定當選人，而是標示 TIE（同票待決），
       由管理員建立決選投票，讓全體社員只針對同票的候選人重新投票。
       決選有人勝出後，原職位就由決選勝出者當選（via_runoff = True）；
       決選又同票，就再建立下一次決選。
@@ -420,6 +444,13 @@ def _decide_results(positions: List[dict]) -> None:
         p["substitute"] = p["via_runoff"] = p["has_runoff"] = False
         p["runoff_title"] = None
         p["tied"] = [c["name"] for c in tops] if len(tops) > 1 else []
+        p["tiebreak"] = False
+        if len(tops) > 1:
+            # 同票時，若「只有一位」同票者是推薦候選人，就由他直接當選
+            best = max(c.get("priority", 0) for c in tops)
+            preferred = [c for c in tops if c.get("priority", 0) == best]
+            if best > 0 and len(preferred) == 1:
+                tops, p["tiebreak"] = preferred, True
         if len(tops) == 1:
             p["result"], p["winner"] = "elected", tops[0]["name"]
         elif len(tops) > 1:
@@ -493,7 +524,8 @@ def tally(conn) -> dict:
             (p["id"],),
         ).fetchone()[0]
         cands = sorted(
-            ({"id": c["id"], "name": c["name"], "votes": counts.get(c["id"], 0)} for c in p["candidates"]),
+            ({"id": c["id"], "name": c["name"], "votes": counts.get(c["id"], 0),
+              "priority": c["priority"], "recommended": c["priority"] > 0} for c in p["candidates"]),
             key=lambda c: -c["votes"],
         )
         top = cands[0]["votes"] if cands else 0
@@ -525,6 +557,7 @@ def tally(conn) -> dict:
         "positions": positions,
         "unresolved_ties": unresolved,
         "can_runoff": status == "closed" and bool(unresolved),
+        "recommend_locked": recommend_locked(conn),
         "server_time": clock.now_iso(),
     }
 
@@ -574,10 +607,10 @@ def create_runoffs(conn) -> List[str]:
             ).lastrowid
             for c in p["candidates"]:
                 if c["leading"]:  # 同票的最高票候選人
-                    intro = conn.execute("SELECT intro FROM candidates WHERE id = ?",
-                                         (c["id"],)).fetchone()[0]
-                    conn.execute("INSERT INTO candidates (position_id, name, intro) VALUES (?, ?, ?)",
-                                 (pid, c["name"], intro))
+                    intro, prio = conn.execute("SELECT intro, priority FROM candidates WHERE id = ?",
+                                               (c["id"],)).fetchone()
+                    conn.execute("INSERT INTO candidates (position_id, name, intro, priority) VALUES (?, ?, ?, ?)",
+                                 (pid, c["name"], intro, prio))
             created.append(title)
         for key, value in (("round", str(new_round)), ("status", "pending"), ("opened_at", ""),
                            ("closed_at", ""), ("ends_at", "")):

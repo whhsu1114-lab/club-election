@@ -12,6 +12,10 @@
 
   function resultLine(p, closed) {
     var prefix = closed ? '' : '暫定 ';
+    if (p.result === 'elected' && p.tiebreak) {
+      return '<div class="result win">' + (closed ? '🏆 當選：' : '目前領先：') + esc(p.winner) +
+        ' <small>（同票，依推薦優先）</small></div>';
+    }
     if (p.result === 'elected' && p.via_runoff) {
       return '<div class="result win">🏆 當選：' + esc(p.winner) + ' <small>（TIE 後經決選勝出）</small></div>';
     }
@@ -60,7 +64,7 @@
           var pct = d.ballots ? Math.round(c.votes / d.ballots * 1000) / 10 : 0;
           var hi = closed ? c.elected : c.leading;
           return '<div class="bar-row' + (hi ? ' leading' : '') + '">' +
-            '<div class="bar-name">' + esc(c.name) + '</div>' +
+            '<div class="bar-name">' + esc(c.name) + (c.recommended ? ' <span class="rec">★</span>' : '') + '</div>' +
             '<div class="bar-track"><div class="bar-fill" style="width:' + (c.votes / max * 100) + '%"></div></div>' +
             '<div class="bar-num">' + c.votes + ' <small>(' + pct + '%)</small></div></div>';
         }).join('');

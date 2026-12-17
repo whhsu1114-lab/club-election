@@ -62,8 +62,9 @@ def cmd_import_members(args):
 
 
 def cmd_import_candidates(args):
-    """candidates.csv 欄位：position,name,intro（同一職位的候選人寫在多列；
-    name 留空 = 這個職位無人參選，投票結束後由其他職位落選者遞補）"""
+    """candidates.csv 欄位：position,name,intro,recommended（同一職位的候選人寫在多列；
+    name 留空 = 這個職位無人參選，投票結束後由其他職位落選者遞補；
+    recommended 填 1 / 是 / Y = 推薦候選人，最高票同票時優先當選，可省略）"""
     conn = get_conn()
     pos_ids = {r["title"]: r["id"] for r in conn.execute("SELECT id, title FROM positions")}
     n = 0
@@ -74,7 +75,8 @@ def cmd_import_candidates(args):
                 pos_ids[pos] = db.add_position(conn, pos, sort_order=len(pos_ids))
             name = (r.get("name") or "").strip()
             if name:
-                db.add_candidate(conn, pos_ids[pos], name, (r.get("intro") or "").strip())
+                rec = (r.get("recommended") or "").strip().lower() in ("1", "y", "yes", "true", "是", "v", "推薦")
+                db.add_candidate(conn, pos_ids[pos], name, (r.get("intro") or "").strip(), recommended=rec)
                 n += 1
     print(f"已匯入 {len(pos_ids)} 個職位、{n} 位候選人")
 
@@ -124,6 +126,8 @@ def cmd_status(_args):
         if p["substitute"]:
             res = (("暫定" if p["substitute_provisional"] else "") + f"遞補：{p['winner']}（原參選{p['substitute_from']}）"
                    + ("，待 TIE 決定後確認" if p["substitute_provisional"] else ""))
+        elif p.get("tiebreak"):
+            res = f"當選：{p['winner']}（與{'、'.join(n for n in p['tied'] if n != p['winner'])}同票，依推薦優先當選）"
         elif p["via_runoff"]:
             res = f"當選：{p['winner']}（TIE 後經決選勝出）"
         elif p["result"] == "elected":
@@ -136,7 +140,7 @@ def cmd_status(_args):
             res = "從缺"
         print(f"\n【{p['title']}】{res}")
         for c in p["candidates"]:
-            print(f"  {c['name']:<10}{c['votes']:>5}")
+            print(f"  {c['name'] + ('★' if c['recommended'] else ''):<10}{c['votes']:>5}")
         if p["candidates"]:
             print(f"  {'棄權':<10}{p['abstain']:>5}")
         else:
@@ -149,7 +153,7 @@ def cmd_demo(_args):
         sys.exit("資料庫已有資料，請先刪除 election.db 或改用其他 ELECTION_DB")
     p1 = db.add_position(conn, "社長", 0)
     db.add_candidate(conn, p1, "王小明", "資工二｜辦好每一次社課")
-    db.add_candidate(conn, p1, "李美華", "電機三｜擴大校際交流")
+    db.add_candidate(conn, p1, "李美華", "電機三｜擴大校際交流", recommended=True)
     p2 = db.add_position(conn, "副社長", 1)
     db.add_candidate(conn, p2, "陳志豪", "資工一")
     db.add_candidate(conn, p2, "林怡君", "企管二")

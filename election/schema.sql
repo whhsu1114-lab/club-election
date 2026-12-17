@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS candidates (
     position_id  INTEGER NOT NULL REFERENCES positions(id) ON DELETE CASCADE,
     name         TEXT NOT NULL,
     intro        TEXT NOT NULL DEFAULT '',
+    priority     INTEGER NOT NULL DEFAULT 0,   -- 1 = 推薦（例如上任社長推薦）：最高票同票時優先當選
     UNIQUE (position_id, name)
 );
 

@@ -26,7 +26,7 @@
         {% for c in p.candidates %}
           <label class="choice">
             <input type="radio" name="position_{{ p.id }}" value="{{ c.id }}" required>
-            <span class="cand-name">{{ c.name }}</span>
+            <span class="cand-name">{{ c.name }}{% if c.priority %} <span class="rec">★ 推薦</span>{% endif %}</span>
             {% if c.intro %}<span class="cand-intro">{{ c.intro }}</span>{% endif %}
           </label>
         {% endfor %}

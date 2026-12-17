@@ -158,3 +158,8 @@ details { margin-top: 1rem; }
 .result.tiebig { background: #4a1616; color: #ff9b9b; font-size: 1.5rem; letter-spacing: .05em; }
 .runoff-badge { font-size: .9rem; background: #23305a; color: #c9d6ff; padding: .1rem .5rem;
                 border-radius: 6px; margin-left: .5rem; vertical-align: middle; }
+
+/* ---------- 推薦候選人 ---------- */
+.rec { font-size: .8rem; font-weight: 700; color: #a16207; background: #fef3c7; padding: .05rem .45rem;
+       border-radius: 999px; white-space: nowrap; }
+.board-page .rec { background: none; color: #ffd451; font-size: 1rem; padding: 0; }

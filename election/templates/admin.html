@@ -84,6 +84,34 @@
   <p class="muted small">已簽到 {{ result.checked_in }} 人。社員登入時若顯示「已投過票」但本人沒投，代表投票碼外流，請記錄下來並向選委會報告。</p>
 </section>
 
+<section class="card" id="recommend">
+  <h2>推薦候選人</h2>
+  <p class="muted small">
+    推薦候選人（例如上任社長推薦）在<strong>最高票同票</strong>時直接當選；票數照常計算，推薦不會增加票數。
+    同票者都沒有推薦、或都有推薦時，仍標示 TIE 並進行決選。
+    {% if result.recommend_locked %}<strong>投票已經開始過，推薦已鎖定不能更改。</strong>{% else %}只能在第一次開始投票前設定。{% endif %}
+  </p>
+  <table>
+    <tr><th>職位</th><th>候選人</th><th>推薦</th></tr>
+    {% for p in result.positions if not p.is_runoff %}
+      {% for c in p.candidates %}
+        <tr><td>{{ p.title }}</td><td>{{ c.name }}</td>
+          <td>
+            {% if c.recommended %}<span class="rec">★ 推薦</span>{% endif %}
+            {% if not result.recommend_locked %}
+              <form method="post" action="{{ url_for('admin_recommend') }}" class="inline">
+                <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+                <input type="hidden" name="candidate_id" value="{{ c.id }}">
+                <input type="hidden" name="value" value="{{ '0' if c.recommended else '1' }}">
+                <button class="btn small-btn">{{ '取消推薦' if c.recommended else '設為推薦' }}</button>
+              </form>
+            {% elif not c.recommended %}—{% endif %}
+          </td></tr>
+      {% endfor %}
+    {% endfor %}
+  </table>
+</section>
+
 <section class="card">
   <h2>投票概況</h2>
   <p>已投票 {{ result.voted }} / {{ result.total_members }} 人（{{ result.turnout }}%），
@@ -95,6 +123,7 @@
   {% for p in result.positions %}
     <h3>{{ p.title }}{% if p.is_runoff %} <span class="tag runoff">第 {{ p.round }} 輪決選</span>{% endif %}
       {% if p.result == 'elected' and p.substitute %}<span class="tag sub">{% if p.substitute_provisional %}暫定{% endif %}遞補：{{ p.winner }}（原參選{{ p.substitute_from }}，{{ p.substitute_votes }} 票）{% if p.substitute_provisional %}，待 TIE 決定後確認{% endif %}</span>
+      {% elif p.result == 'elected' and p.tiebreak %}<span class="tag win">當選：{{ p.winner }}（同票，依推薦優先當選）</span>
       {% elif p.result == 'elected' and p.via_runoff %}<span class="tag win">當選：{{ p.winner }}（TIE 後經決選勝出）</span>
       {% elif p.result == 'elected' %}<span class="tag win">當選：{{ p.winner }}</span>
       {% elif p.result == 'tie' and p.has_runoff %}<span class="tag tiebig">TIE 同票待決</span> <span class="tag runoff">決選進行中：{{ p.runoff_title }}</span>
@@ -108,7 +137,7 @@
     <table>
       <tr><th>候選人</th><th>票數</th></tr>
       {% for c in p.candidates %}
-        <tr class="{{ 'leading' if c.elected }}"><td>{{ c.name }}{% if c.elected %} ✓{% endif %}</td><td>{{ c.votes }}</td></tr>
+        <tr class="{{ 'leading' if c.elected }}"><td>{{ c.name }}{% if c.recommended %} <span class="rec">★ 推薦</span>{% endif %}{% if c.elected %} ✓{% endif %}</td><td>{{ c.votes }}</td></tr>
       {% endfor %}
       <tr class="muted"><td>棄權</td><td>{{ p.abstain }}</td></tr>
     </table>
@@ -131,7 +160,8 @@
   {% endif %}
   <details class="small muted">
     <summary>同票規則</summary>
-    最高票有兩人以上同票時，系統標示 TIE（同票待決），不會自動指定當選人。管理員在投票結束後建立決選，
+    最高票有兩人以上同票時：若同票者中只有一位是推薦候選人，由他直接當選；
+    否則系統標示 TIE（同票待決），不會自動指定當選人。管理員在投票結束後建立決選，
     全體社員只針對同票候選人重新投票；決選勝出者即當選原職位。決選再同票，就再建立下一次決選。
   </details>
   <details class="small muted">

@@ -393,6 +393,23 @@ def create_app(config: Optional[dict] = None) -> Flask:
                                    "file": os.path.basename(codesfile.LAST["path"]) if codesfile.LAST["ok"] else ""}
         return redirect(url_for("admin_checkin"))
 
+    @app.post("/admin/recommend")
+    @admin_required
+    def admin_recommend():
+        """設定 / 取消推薦候選人（只能在第一次開始投票前）。"""
+        conn = get_db()
+        cid = _to_int(request.form.get("candidate_id", ""))
+        on = request.form.get("value") == "1"
+        try:
+            db.set_recommended(conn, cid, on)
+        except db.RecommendLocked:
+            flash("投票已經開始過，為了公平不能再更改推薦", "error")
+            return redirect(url_for("admin"))
+        row = conn.execute("SELECT name FROM candidates WHERE id = ?", (cid,)).fetchone()
+        if row:
+            flash(f"已{'設定' if on else '取消'} {row[0]} 為推薦候選人", "ok")
+        return redirect(url_for("admin") + "#recommend")
+
     @app.post("/admin/runoff")
     @admin_required
     def admin_runoff():
@@ -449,13 +466,16 @@ def create_app(config: Optional[dict] = None) -> Flask:
         w.writerow(["職位", "候選人", "票數", "結果"])
         for p in res["positions"]:
             for c in p["candidates"]:
-                w.writerow([p["title"], c["name"], c["votes"], "當選" if c["elected"] else ""])
+                w.writerow([p["title"], c["name"] + ("（推薦）" if c["recommended"] else ""), c["votes"],
+                            "當選" if c["elected"] else ""])
             if p["candidates"]:
                 w.writerow([p["title"], "（棄權）", p["abstain"], ""])
             if p["substitute"]:
                 w.writerow([p["title"], p["winner"], "", ("暫定" if p["substitute_provisional"] else "") +
                             f"遞補（原參選{p['substitute_from']}，得 {p['substitute_votes']} 票）" +
                             ("，待 TIE 決定後確認" if p["substitute_provisional"] else "")])
+            elif p["tiebreak"]:
+                w.writerow([p["title"], p["winner"], "", f"與{'、'.join(n for n in p['tied'] if n != p['winner'])}同票，依推薦優先當選"])
             elif p["via_runoff"]:
                 w.writerow([p["title"], p["winner"], "", f"TIE 後經「{p['runoff_title']}」勝出，當選"])
             elif p["result"] == "tie" and p["has_runoff"]:
