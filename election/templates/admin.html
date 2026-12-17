@@ -235,6 +235,27 @@
     {% endfor %}
   </table>
 </section>
+<section class="card" id="reset">
+  <h2>重設選舉（開始新的一次投票）</h2>
+  <p class="muted small">
+    <strong>會清除</strong>：簽到紀錄、投票時間紀錄、所有選票與開票結果、決選職位、所有投票碼（全部作廢，簽到時會重新產生）。<br>
+    <strong>會保留</strong>：社員名冊、職位與候選人、推薦設定（會解鎖，可重新設定）、後台設定。<br>
+    重設前系統會<strong>自動備份</strong>整個資料庫到 <code>backups</code> 資料夾。建議先下載「開票結果」和「簽到／投票時間紀錄」CSV 存檔。
+  </p>
+  {% if result.status == 'open' %}
+    <p class="warn small">投票進行中不能重設，請先結束投票。</p>
+  {% else %}
+    <form method="post" action="{{ url_for('admin_reset') }}" class="inline-form"
+          onsubmit="return confirm('確定要重設選舉？簽到、投票紀錄與選票都會清除（會先自動備份）。');">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <label class="inline">確認請輸入「重設」
+        <input name="confirm" class="short" autocomplete="off" style="width:6rem">
+      </label>
+      <button class="btn danger">重設選舉</button>
+    </form>
+  {% endif %}
+</section>
+
 {% if history %}
 <section class="card">
   <h2>之前各輪的簽到／投票時間紀錄</h2>

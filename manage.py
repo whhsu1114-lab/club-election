@@ -9,6 +9,7 @@
     python manage.py new-codes                         替全部社員重新產生投票碼（投票結束後舊碼會作廢）
     python manage.py status                            查看投票概況
     python manage.py runoff                            為同票（TIE）的職位建立決選投票
+    python manage.py reset                             重設選舉（清除簽到、投票，保留名冊與候選人）
     python manage.py demo                              建立示範資料（測試用）
 
 資料庫位置由環境變數 ELECTION_DB 決定，預設為 election.db
@@ -115,6 +116,19 @@ def cmd_runoff(_args):
     print("全體社員需重新簽到拿新的投票碼，準備好後到後台按「開始投票」。")
 
 
+def cmd_reset(_args):
+    """重設選舉：清除簽到、投票與選票，保留名冊與候選人（會先自動備份）"""
+    conn = get_conn()
+    ans = input("確定要重設選舉？簽到、投票紀錄與選票都會清除（會先自動備份）。請輸入「重設」確認：")
+    if ans.strip() != "重設":
+        sys.exit("已取消")
+    try:
+        backup = db.reset_election(conn)
+    except db.ResetNotAllowed:
+        sys.exit("投票進行中不能重設，請先結束投票")
+    print(f"選舉已重設。重設前的資料已備份到 {backup}")
+
+
 def cmd_status(_args):
     r = db.public_tally(get_conn())
     print(f"{r['title']}｜狀態：{r['status']}")
@@ -187,6 +201,7 @@ def main():
     p = sub.add_parser("reset-code"); p.add_argument("student_id"); p.set_defaults(func=cmd_reset_code)
     p = sub.add_parser("new-codes"); p.add_argument("--out"); p.set_defaults(func=cmd_new_codes)
     sub.add_parser("runoff").set_defaults(func=cmd_runoff)
+    sub.add_parser("reset").set_defaults(func=cmd_reset)
     sub.add_parser("status").set_defaults(func=cmd_status)
     sub.add_parser("demo").set_defaults(func=cmd_demo)
     args = ap.parse_args()

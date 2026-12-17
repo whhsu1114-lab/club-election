@@ -15,3 +15,6 @@ venv/
 
 # 投票碼檔案的備份（Excel 鎖住檔案時產生）
 codes_*.csv
+
+# 重設選舉前的自動備份
+backups/

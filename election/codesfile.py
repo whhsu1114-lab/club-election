@@ -18,6 +18,7 @@ from . import clock
 HEADER = ["student_id", "name", "code", "updated_at"]
 VOID_CLOSED = "（已作廢：投票已結束）"
 VOID_TIMEOUT = "（已作廢：登入逾時，請到簽到處補發）"
+VOID_RESET = "（已作廢：選舉已重設，請到簽到處重新領取）"
 
 # 最近一次寫檔的結果，給網頁 / 指令顯示提醒用
 LAST = {"ok": True, "path": "", "message": ""}

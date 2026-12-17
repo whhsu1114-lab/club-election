@@ -762,6 +762,65 @@ def create_runoffs(conn) -> List[str]:
     return created
 
 
+class ResetNotAllowed(Exception):
+    """投票進行中不能重設"""
+
+
+def database_file(conn) -> str:
+    for r in conn.execute("PRAGMA database_list"):
+        if r[1] == "main":
+            return r[2] or ""
+    return ""
+
+
+def backup_database(conn) -> str:
+    """把整個資料庫備份到資料庫旁邊的 backups 資料夾，回傳備份檔路徑。"""
+    import os
+    src = database_file(conn)
+    folder = os.path.join(os.path.dirname(os.path.abspath(src)) if src else os.getcwd(), "backups")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"election_{clock.now().strftime('%Y%m%d_%H%M%S')}.db")
+    dest = sqlite3.connect(path)
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+    return path
+
+
+def reset_election(conn) -> str:
+    """
+    重設選舉，準備下一次投票（或重新測試）。重設前會先自動備份，回傳備份檔路徑。
+
+    清除：簽到、投票時間紀錄、所有選票、各輪紀錄、決選職位、登入狀態、投票碼（全部作廢）
+    保留：社員名冊、職位與候選人、推薦設定（重新解鎖可修改）、後台設定（時限、公布方式等）
+    """
+    if current_status(conn) == "open":
+        raise ResetNotAllowed()
+    backup = backup_database(conn)
+    dead = generate_password_hash(secrets.token_hex(16))
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DELETE FROM ballot_items")
+        conn.execute("DELETE FROM ballots")
+        conn.execute("DELETE FROM vote_history")
+        conn.execute("DELETE FROM candidates WHERE position_id IN "
+                     "(SELECT id FROM positions WHERE runoff_of IS NOT NULL)")
+        conn.execute("DELETE FROM positions WHERE runoff_of IS NOT NULL")
+        conn.execute("UPDATE members SET voted_at = NULL, checked_in_at = NULL, login_at = NULL, "
+                     "code_expired_at = NULL, code_hash = ?", (dead,))
+        for key, value in (("status", "pending"), ("round", "1"), ("opened_at", ""), ("closed_at", ""),
+                           ("ends_at", ""), ("snapshot_json", ""), ("snapshot_at", ""),
+                           ("snapshot_ballots", ""), ("codes_invalidated_at", clock.now_iso())):
+            set_setting(conn, key, value)
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    codesfile.mark_all(conn, codesfile.VOID_RESET)
+    return backup
+
+
 def vote_log(conn) -> List[sqlite3.Row]:
     """本輪簽到與投票時間紀錄：誰在何時簽到、何時投票（不含投給誰）。"""
     return conn.execute(

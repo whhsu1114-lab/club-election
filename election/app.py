@@ -466,6 +466,23 @@ def create_app(config: Optional[dict] = None) -> Flask:
               "準備好後請按「開始投票」。", "ok")
         return redirect(url_for("admin"))
 
+    @app.post("/admin/reset")
+    @admin_required
+    def admin_reset():
+        """重設選舉：清除簽到、投票與選票，保留名冊與候選人（會先自動備份）。"""
+        conn = get_db()
+        if request.form.get("confirm", "").strip() != "重設":
+            flash("請在確認欄輸入「重設」兩個字，才能重設選舉", "error")
+            return redirect(url_for("admin") + "#reset")
+        try:
+            backup = db.reset_election(conn)
+        except db.ResetNotAllowed:
+            flash("投票進行中不能重設，請先結束投票", "error")
+            return redirect(url_for("admin") + "#reset")
+        flash(f"選舉已重設：簽到、投票紀錄與選票都已清除，名冊與候選人保留。"
+              f"重設前的資料已備份到 {backup}", "ok")
+        return redirect(url_for("admin"))
+
     @app.post("/admin/new_codes")
     @admin_required
     def admin_new_codes():

@@ -1259,3 +1259,65 @@ def test_admin_logout_keeps_nothing_admin(setup):
     c = _admin(s)
     c.get("/admin/logout")
     assert c.get("/admin").status_code == 302
+
+
+
+# ---------------------------------------------------------------- 重設選舉
+def test_reset_clears_votes_keeps_members_and_candidates(setup):
+    import os
+    s = setup
+    db.set_setting(s["conn"], "require_checkin", "1")
+    for sid in ("A1", "A2", "A3"):
+        db.check_in(s["conn"], sid)
+    _tie_round1(s)
+    db.close_election(s["conn"])
+    db.create_runoffs(s["conn"])
+    db.open_election(s["conn"])
+    with pytest.raises(db.ResetNotAllowed):          # 投票進行中不能重設
+        db.reset_election(s["conn"])
+    db.close_election(s["conn"])
+    backup = db.reset_election(s["conn"])
+    conn = s["conn"]
+    assert os.path.exists(backup)
+    res = db.tally(conn)
+    assert res["status"] == "pending" and res["round"] == 1
+    assert res["voted"] == 0 and res["checked_in"] == 0 and res["ballots"] == 0
+    assert conn.execute("SELECT COUNT(*) FROM ballot_items").fetchone()[0] == 0
+    assert db.vote_history(conn) == []
+    assert [p["title"] for p in db.get_positions(conn)] == ["社長", "副社長"]          # 決選職位移除
+    assert res["total_members"] == 3                                                  # 名冊保留
+    assert not db.recommend_locked(conn)                                              # 推薦解鎖
+    assert db.verify_member(conn, "A1", s["codes"]["A1"]) is None                     # 投票碼作廢
+    assert set(_read_codes(s).values()) == {codesfile.VOID_RESET}
+    assert db.get_setting(conn, "require_checkin") == "1"                             # 設定保留
+
+
+def test_reset_then_new_election_works(setup):
+    s = setup
+    db.cast_vote(s["conn"], "A1", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
+    db.close_election(s["conn"])
+    db.reset_election(s["conn"])
+    db.open_election(s["conn"])
+    db.cast_vote(s["conn"], "A1", {s["p1"]: s["c2"], s["p2"]: s["c3"]})             # 同一人可以再投新的一次
+    db.close_election(s["conn"])
+    votes = {c["name"]: c["votes"] for c in db.tally(s["conn"])["positions"][0]["candidates"]}
+    assert votes == {"甲": 0, "乙": 1}
+
+
+def test_admin_reset_requires_typed_confirmation(setup):
+    s = setup
+    db.close_election(s["conn"])
+    c = _admin(s)
+    r = c.post("/admin/reset", data={"confirm": "", "_csrf": csrf(c, "/admin")}, follow_redirects=True)
+    assert "請在確認欄輸入「重設」" in r.get_data(as_text=True)
+    r = c.post("/admin/reset", data={"confirm": "重設", "_csrf": csrf(c, "/admin")}, follow_redirects=True)
+    assert "選舉已重設" in r.get_data(as_text=True)
+
+
+def test_admin_reset_blocked_while_open(setup):
+    s = setup
+    c = _admin(s)
+    assert "投票進行中不能重設" in c.get("/admin").get_data(as_text=True)
+    r = c.post("/admin/reset", data={"confirm": "重設", "_csrf": csrf(c, "/admin")}, follow_redirects=True)
+    assert "投票進行中不能重設" in r.get_data(as_text=True)
+    assert db.current_status(s["conn"]) == "open"
