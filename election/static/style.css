@@ -185,3 +185,6 @@ details { margin-top: 1rem; }
                           padding: .6rem; border: 1px solid var(--border); border-radius: 8px; margin-bottom: .5rem; }
 .mode-form .mode-option input[type=radio] { margin-top: .35rem; }
 .mode-form input.short { width: 4rem; }
+
+.footer-links { text-align: center; font-size: .85rem; color: var(--muted); margin-top: -.25rem; }
+.footer-links a { color: var(--muted); }

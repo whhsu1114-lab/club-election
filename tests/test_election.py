@@ -1142,3 +1142,9 @@ def test_legacy_hide_setting_maps_to_live(tmp_path):
     app, conn, *_ = _periodic_setup(tmp_path)
     db.set_setting(conn, "hide_live_results", "0")
     assert db.results_mode(conn) == "live"
+
+
+
+def test_homepage_links_to_board_and_admin(setup):
+    html = setup["app"].test_client().get("/").get_data(as_text=True)
+    assert 'href="/board"' in html and 'href="/admin/login"' in html

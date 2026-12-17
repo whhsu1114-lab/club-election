@@ -25,6 +25,10 @@
   <p class="privacy">🔒 本系統採無記名投票：系統只記錄「你是否已投票、何時投票」，不會記錄你投給誰。<br>
      請勿把投票碼告訴任何人。</p>
 </section>
+<p class="footer-links">
+  <a href="{{ url_for('board') }}">開票看板</a> ·
+  <a href="{{ url_for('admin_login') }}">管理員登入</a>
+</p>
 {% endblock %}
 {% block scripts %}
 <script>
