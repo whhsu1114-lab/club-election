@@ -11,8 +11,11 @@
 </div>
 <div class="flash flash-error" id="time-up" hidden>投票時間已到，無法再送出選票。</div>
 
+{% if round > 1 %}
+<div class="round-banner">這是第 {{ round }} 輪<strong>同票決選投票</strong>：選票上只有上一輪同票的職位與候選人。</div>
+{% endif %}
 <section class="card">
-  <h1>選票</h1>
+  <h1>{% if round > 1 %}決選選票{% else %}選票{% endif %}</h1>
   <p class="muted">{{ member.name }}（{{ member.student_id }}）你好，每個職位請選一位候選人或選擇棄權。送出後無法修改。</p>
 
   <form method="post" action="{{ url_for('submit_vote') }}" id="ballot">

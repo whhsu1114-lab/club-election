@@ -8,6 +8,7 @@
     python manage.py reset-code 410012345              補發某位社員的投票碼
     python manage.py new-codes                         替全部社員重新產生投票碼（投票結束後舊碼會作廢）
     python manage.py status                            查看投票概況
+    python manage.py runoff                            為同票（TIE）的職位建立決選投票
     python manage.py demo                              建立示範資料（測試用）
 
 資料庫位置由環境變數 ELECTION_DB 決定，預設為 election.db
@@ -101,18 +102,36 @@ def cmd_new_codes(args):
         print("⚠", codesfile.LAST["message"])
 
 
+def cmd_runoff(_args):
+    """為 TIE（同票待決）的職位建立決選投票"""
+    conn = get_conn()
+    try:
+        titles = db.create_runoffs(conn)
+    except db.CannotRunoff:
+        sys.exit("目前不能建立決選：投票必須先結束，而且要有 TIE（同票待決）的職位")
+    print(f"已建立第 {db.current_round(conn)} 輪決選：{'、'.join(titles)}")
+    print("全體社員需重新簽到拿新的投票碼，準備好後到後台按「開始投票」。")
+
+
 def cmd_status(_args):
     r = db.tally(get_conn())
     print(f"{r['title']}｜狀態：{r['status']}")
     print(f"已投票 {r['voted']}/{r['total_members']}（{r['turnout']}%），選票 {r['ballots']} 張",
           "✓" if r["consistent"] else "⚠ 不一致")
+    if r["round"] > 1:
+        print(f"目前是第 {r['round']} 輪（同票決選）")
     for p in r["positions"]:
         if p["substitute"]:
-            res = f"遞補：{p['winner']}（原參選{p['substitute_from']}）"
+            res = (("暫定" if p["substitute_provisional"] else "") + f"遞補：{p['winner']}（原參選{p['substitute_from']}）"
+                   + ("，待 TIE 決定後確認" if p["substitute_provisional"] else ""))
+        elif p["via_runoff"]:
+            res = f"當選：{p['winner']}（TIE 後經決選勝出）"
         elif p["result"] == "elected":
             res = f"當選：{p['winner']}"
+        elif p["result"] == "tie" and p["has_runoff"]:
+            res = f"TIE 同票待決（{'、'.join(p['tied'])}）→ 決選進行中：{p['runoff_title']}"
         elif p["result"] == "tie":
-            res = "最高票同票，需另行處理"
+            res = f"TIE 同票待決（{'、'.join(p['tied'])}）→ 需重新投票：python manage.py runoff"
         else:
             res = "從缺"
         print(f"\n【{p['title']}】{res}")
@@ -158,6 +177,7 @@ def main():
     p = sub.add_parser("import-candidates"); p.add_argument("csv"); p.set_defaults(func=cmd_import_candidates)
     p = sub.add_parser("reset-code"); p.add_argument("student_id"); p.set_defaults(func=cmd_reset_code)
     p = sub.add_parser("new-codes"); p.add_argument("--out"); p.set_defaults(func=cmd_new_codes)
+    sub.add_parser("runoff").set_defaults(func=cmd_runoff)
     sub.add_parser("status").set_defaults(func=cmd_status)
     sub.add_parser("demo").set_defaults(func=cmd_demo)
     args = ap.parse_args()

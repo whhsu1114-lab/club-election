@@ -6,6 +6,7 @@
     <a href="{{ url_for('admin_logout') }}">登出</a>
   </div>
 
+  {% if result.round > 1 %}<p class="round-banner">目前是第 {{ result.round }} 輪：同票決選投票</p>{% endif %}
   <p>目前狀態：
     {% if result.status == 'open' %}<strong class="ok">投票中</strong>（{{ result.opened_at | dt }} 開始{% if result.ends_at %}，{{ result.ends_at | dt }} 截止{% else %}，不限時{% endif %}）
       <span class="countdown" hidden>剩餘 <strong class="countdown-value">--:--</strong></span>
@@ -92,10 +93,13 @@
   </p>
   {% if result.status != 'closed' %}<p class="muted small">以下「當選／遞補」為目前票數的暫定結果，投票結束後才算數。</p>{% endif %}
   {% for p in result.positions %}
-    <h3>{{ p.title }}
-      {% if p.result == 'elected' and p.substitute %}<span class="tag sub">遞補：{{ p.winner }}（原參選{{ p.substitute_from }}，{{ p.substitute_votes }} 票）</span>
+    <h3>{{ p.title }}{% if p.is_runoff %} <span class="tag runoff">第 {{ p.round }} 輪決選</span>{% endif %}
+      {% if p.result == 'elected' and p.substitute %}<span class="tag sub">{% if p.substitute_provisional %}暫定{% endif %}遞補：{{ p.winner }}（原參選{{ p.substitute_from }}，{{ p.substitute_votes }} 票）{% if p.substitute_provisional %}，待 TIE 決定後確認{% endif %}</span>
+      {% elif p.result == 'elected' and p.via_runoff %}<span class="tag win">當選：{{ p.winner }}（TIE 後經決選勝出）</span>
       {% elif p.result == 'elected' %}<span class="tag win">當選：{{ p.winner }}</span>
-      {% elif p.result == 'tie' %}<span class="tag tie">最高票同票，需另行處理</span>
+      {% elif p.result == 'tie' and p.has_runoff %}<span class="tag tiebig">TIE 同票待決</span> <span class="tag runoff">決選進行中：{{ p.runoff_title }}</span>
+      {% elif p.result == 'tie' %}<span class="tag tiebig">TIE 同票待決：{{ p.tied | join('、') }}</span>
+      {% elif p.is_runoff %}<span class="tag tie">決選尚未投票</span>
       {% else %}<span class="tag tie">從缺（無人可遞補）</span>{% endif %}
     </h3>
     {% if p.no_candidates %}
@@ -110,15 +114,35 @@
     </table>
     {% endif %}
   {% endfor %}
+  {% if result.unresolved_ties %}
+    <div class="notice tie-notice">
+      <strong>TIE 同票待決：{{ result.unresolved_ties | join('、') }}</strong><br>
+      依規則，同票時系統不會自動指定當選人，需由同票候選人重新投票（Run-off）。
+      {% if result.can_runoff %}
+        <form method="post" action="{{ url_for('admin_runoff') }}"
+              onsubmit="return confirm('確定建立決選投票？\n選票上只會有同票的候選人，全體社員需重新簽到拿新投票碼。\n目前已確定的職位結果不受影響。');">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+          <button class="btn primary">建立決選投票（Run-off）</button>
+        </form>
+      {% else %}
+        <div class="small">投票結束後才能建立決選。</div>
+      {% endif %}
+    </div>
+  {% endif %}
+  <details class="small muted">
+    <summary>同票規則</summary>
+    最高票有兩人以上同票時，系統標示 TIE（同票待決），不會自動指定當選人。管理員在投票結束後建立決選，
+    全體社員只針對同票候選人重新投票；決選勝出者即當選原職位。決選再同票，就再建立下一次決選。
+  </details>
   <details class="small muted">
     <summary>遞補規則</summary>
     無人參選或無人得票的職位，由其他職位「有得票但落選」的人依得票數高低依序遞補（同票時原參選職位排序較前者優先），
-    依職位順序分配，每人最多遞補一個職位。同票待處理職位的候選人不列入遞補名單。
+    依職位順序分配，每人最多遞補一個職位。TIE 尚未決定的職位的候選人不列入遞補名單。
   </details>
 </section>
 
 <section class="card">
-  <h2>簽到／投票時間紀錄</h2>
+  <h2>簽到／投票時間紀錄{% if result.round > 1 %}（第 {{ result.round }} 輪）{% endif %}</h2>
   <p class="muted small">只記錄誰在何時簽到、投票，不記錄投給誰。</p>
   <table>
     <tr><th>學號</th><th>姓名</th><th>簽到時間</th><th>投票時間</th></tr>
@@ -129,6 +153,18 @@
     {% endfor %}
   </table>
 </section>
+{% if history %}
+<section class="card">
+  <h2>之前各輪的簽到／投票時間紀錄</h2>
+  <table>
+    <tr><th>輪次</th><th>學號</th><th>姓名</th><th>簽到時間</th><th>投票時間</th></tr>
+    {% for r in history %}
+      <tr><td>{{ r.round }}</td><td>{{ r.student_id }}</td><td>{{ r.name }}</td>
+          <td>{{ (r.checked_in_at | dt) or '—' }}</td><td>{{ (r.voted_at | dt) or '—' }}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
 {% endblock %}
 {% block scripts %}
 <script>

@@ -53,6 +53,14 @@ def init_db(conn: sqlite3.Connection) -> None:
     for col in ("checked_in_at", "login_at", "code_expired_at"):
         if col not in cols:
             conn.execute(f"ALTER TABLE members ADD COLUMN {col} TEXT")
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(positions)")}
+    if "round" not in cols:
+        conn.execute("ALTER TABLE positions ADD COLUMN round INTEGER NOT NULL DEFAULT 1")
+    if "runoff_of" not in cols:
+        conn.execute("ALTER TABLE positions ADD COLUMN runoff_of INTEGER")
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ballots)")}
+    if "round" not in cols:
+        conn.execute("ALTER TABLE ballots ADD COLUMN round INTEGER NOT NULL DEFAULT 1")
 
 
 # ---------------------------------------------------------------- 設定 / 狀態 / 倒數
@@ -146,6 +154,14 @@ def current_status(conn) -> str:
         invalidate_all_codes(conn)
         return "closed"
     return status
+
+
+def current_round(conn) -> int:
+    """目前是第幾輪投票（1 = 正式投票，2 以上 = 同票決選）。"""
+    try:
+        return int(get_setting(conn, "round") or 1)
+    except ValueError:
+        return 1
 
 
 def require_checkin(conn) -> bool:
@@ -296,7 +312,7 @@ def add_candidate(conn, position_id: int, name: str, intro: str = "") -> int:
 def get_positions(conn) -> List[dict]:
     """所有職位（含無人參選的），[{id, title, candidates:[{id,name,intro}]}]"""
     positions = conn.execute(
-        "SELECT id, title FROM positions ORDER BY sort_order, id"
+        "SELECT id, title, round, runoff_of FROM positions ORDER BY sort_order, id"
     ).fetchall()
     result = []
     for p in positions:
@@ -304,13 +320,18 @@ def get_positions(conn) -> List[dict]:
             "SELECT id, name, intro FROM candidates WHERE position_id = ? ORDER BY id",
             (p["id"],),
         ).fetchall()
-        result.append({"id": p["id"], "title": p["title"], "candidates": [dict(c) for c in cands]})
+        result.append({"id": p["id"], "title": p["title"], "round": p["round"],
+                       "runoff_of": p["runoff_of"], "candidates": [dict(c) for c in cands]})
     return result
 
 
 def get_ballot_form(conn) -> List[dict]:
-    """選票上要出現的職位：只列有候選人的職位（無人參選的職位之後由遞補產生）。"""
-    return [p for p in get_positions(conn) if p["candidates"]]
+    """
+    選票上要出現的職位：只列「本輪」且有候選人的職位。
+    （無人參選的職位之後由遞補產生；決選時選票上只有同票的職位。）
+    """
+    rnd = current_round(conn)
+    return [p for p in get_positions(conn) if p["candidates"] and p["round"] == rnd]
 
 
 # ---------------------------------------------------------------- 投票（核心）
@@ -356,7 +377,7 @@ def cast_vote(conn, student_id: str, choices: Dict[int, Optional[int]]) -> str:
         if cur.rowcount != 1:
             raise AlreadyVoted()
 
-        conn.execute("INSERT INTO ballots (ballot_id) VALUES (?)", (ballot_id,))
+        conn.execute("INSERT INTO ballots (ballot_id, round) VALUES (?, ?)", (ballot_id, current_round(conn)))
         conn.executemany(
             "INSERT INTO ballot_items (ballot_id, position_id, candidate_id) VALUES (?, ?, ?)",
             [(ballot_id, pos_id, cand_id) for pos_id, cand_id in choices.items()],
@@ -372,35 +393,61 @@ def cast_vote(conn, student_id: str, choices: Dict[int, Optional[int]]) -> str:
 def _decide_results(positions: List[dict]) -> None:
     """
     計算各職位結果，直接寫進 positions 裡：
-      result = "elected"（當選）/ "tie"（最高票同票，需另行處理）/ "vacant"（無人參選或無人得票）
+      result = "elected"（當選）/ "tie"（TIE 同票待決）/ "vacant"（無人參選或無人得票）
       winner = 當選人姓名
+
+    同票規則（Run-off）：
+      最高票有兩人以上同票時，系統「不會」自動指定當選人，而是標示 TIE（同票待決），
+      由管理員建立決選投票，讓全體社員只針對同票的候選人重新投票。
+      決選有人勝出後，原職位就由決選勝出者當選（via_runoff = True）；
+      決選又同票，就再建立下一次決選。
 
     遞補規則（無人當選的職位）：
       1. 候補名單 = 其他職位「有得票但落選」的人，依得票數由高到低排序；
          同票時，原本參選職位排序較前者優先。
-      2. 同票待處理職位的候選人、已經當選某職位的人，不列入候補。
+      2. TIE 尚未決定的職位的候選人、已經當選某職位的人，不列入候補。
       3. 空缺職位依職位排序（例如 社長 → 副社長 → 總務）依序由候補名單第一位遞補，
          每人最多遞補一個職位。
     """
-    elected_names = set()
-    pool = []  # (votes, 職位順序, 姓名, 原職位)
+    children = {p["runoff_of"]: p for p in positions if p.get("runoff_of") is not None}
 
-    for order, p in enumerate(positions):
+    # 1. 各職位（含決選）依自己的票數先算出結果
+    for p in positions:
         cands = p["candidates"]
         top = cands[0]["votes"] if cands else 0
         tops = [c for c in cands if c["votes"] == top] if top > 0 else []
-        p["substitute"] = False
+        p["is_runoff"] = p.get("runoff_of") is not None
+        p["substitute"] = p["via_runoff"] = p["has_runoff"] = False
+        p["runoff_title"] = None
+        p["tied"] = [c["name"] for c in tops] if len(tops) > 1 else []
         if len(tops) == 1:
             p["result"], p["winner"] = "elected", tops[0]["name"]
-            elected_names.add(tops[0]["name"])
         elif len(tops) > 1:
             p["result"], p["winner"] = "tie", None
         else:
             p["result"], p["winner"] = "vacant", None
-        for c in cands:
+
+    # 2. 同票的職位如果已經有決選，就看決選結果（決選可能又同票 → 再看下一次決選）
+    def resolve(p):
+        child = children.get(p.get("id"))
+        if p["result"] != "tie" or child is None:
+            return
+        resolve(child)
+        p["has_runoff"], p["runoff_title"] = True, child["title"]
+        if child["result"] == "elected":
+            p["result"], p["winner"], p["via_runoff"] = "elected", child["winner"], True
+
+    for p in positions:
+        resolve(p)
+    for p in positions:
+        for c in p["candidates"]:
             c["elected"] = p["result"] == "elected" and c["name"] == p["winner"]
 
-    for order, p in enumerate(positions):
+    # 3. 遞補（只看原本的職位，決選職位本身不參與）
+    originals = [p for p in positions if not p["is_runoff"]]
+    elected_names = {p["winner"] for p in originals if p["result"] == "elected"}
+    pool = []  # (-票數, 職位順序, 姓名, 原職位, 票數)
+    for order, p in enumerate(originals):
         if p["result"] == "tie":
             continue
         for c in p["candidates"]:
@@ -408,7 +455,7 @@ def _decide_results(positions: List[dict]) -> None:
                 pool.append((-c["votes"], order, c["name"], p["title"], c["votes"]))
     pool.sort()
 
-    for p in positions:
+    for p in originals:
         if p["result"] != "vacant":
             continue
         while pool and pool[0][2] in elected_names:
@@ -418,16 +465,19 @@ def _decide_results(positions: List[dict]) -> None:
         _, _, name, from_title, votes = pool.pop(0)
         p["result"], p["winner"], p["substitute"] = "elected", name, True
         p["substitute_from"], p["substitute_votes"] = from_title, votes
+        # 還有 TIE 沒決定時，決選落選者之後也會加入候補名單，遞補人選可能改變 → 先標成暫定
+        p["substitute_provisional"] = any(o["result"] == "tie" for o in originals)
         elected_names.add(name)
 
 
 def tally(conn) -> dict:
-    """即時開票：回傳投票率、各職位得票、當選與遞補結果。"""
+    """即時開票：回傳投票率、各職位得票、當選、同票（TIE）與遞補結果。"""
     status = current_status(conn)
+    rnd = current_round(conn)
     total = conn.execute("SELECT COUNT(*) FROM members").fetchone()[0]
     voted = conn.execute("SELECT COUNT(*) FROM members WHERE voted_at IS NOT NULL").fetchone()[0]
     checked_in = conn.execute("SELECT COUNT(*) FROM members WHERE checked_in_at IS NOT NULL").fetchone()[0]
-    ballots = conn.execute("SELECT COUNT(*) FROM ballots").fetchone()[0]
+    ballots = conn.execute("SELECT COUNT(*) FROM ballots WHERE round = ?", (rnd,)).fetchone()[0]
 
     positions = []
     for p in get_positions(conn):
@@ -449,14 +499,18 @@ def tally(conn) -> dict:
         top = cands[0]["votes"] if cands else 0
         for c in cands:
             c["leading"] = top > 0 and c["votes"] == top
-        positions.append({"id": p["id"], "title": p["title"], "candidates": cands,
-                          "abstain": abstain, "no_candidates": not cands})
+        positions.append({"id": p["id"], "title": p["title"], "round": p["round"],
+                          "runoff_of": p["runoff_of"], "candidates": cands,
+                          "abstain": abstain, "no_candidates": not cands,
+                          "current": p["round"] == rnd})
 
     _decide_results(positions)
+    unresolved = [p["title"] for p in positions if p["result"] == "tie" and not p["has_runoff"]]
 
     return {
         "title": get_setting(conn, "title"),
         "status": status,
+        "round": rnd,
         "opened_at": get_setting(conn, "opened_at"),
         "closed_at": get_setting(conn, "closed_at"),
         "ends_at": get_setting(conn, "ends_at") if status == "open" else "",
@@ -466,16 +520,86 @@ def tally(conn) -> dict:
         "checked_in": checked_in,
         "voted": voted,
         "ballots": ballots,
-        "consistent": voted == ballots,  # 已投票人數必須等於選票數，否則代表資料異常
+        "consistent": voted == ballots,  # 本輪已投票人數必須等於本輪選票數，否則代表資料異常
         "turnout": round(voted / total * 100, 1) if total else 0.0,
         "positions": positions,
+        "unresolved_ties": unresolved,
+        "can_runoff": status == "closed" and bool(unresolved),
         "server_time": clock.now_iso(),
     }
 
 
+class CannotRunoff(Exception):
+    """目前不能建立決選（投票尚未結束，或沒有同票的職位）"""
+
+
+def create_runoffs(conn) -> List[str]:
+    """
+    為所有 TIE（同票待決）的職位建立決選投票，回傳新建的決選職位名稱。
+
+    - 決選職位只包含同票的候選人，例如「社長（決選）」
+    - 進入下一輪：本輪的簽到／投票時間紀錄存進 vote_history，所有社員重設為「未簽到、未投票」，
+      投票狀態回到「尚未開始」。全體社員都要重新簽到、拿新的投票碼再投一次
+    - 本輪的選票全部保留，原本已確定的職位結果不受影響
+    """
+    res = tally(conn)
+    if not res["can_runoff"]:
+        raise CannotRunoff()
+    by_id = {p["id"]: p for p in res["positions"]}
+    rnd = res["round"]
+    new_round = rnd + 1
+    created = []
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO vote_history (round, student_id, name, checked_in_at, voted_at) "
+            "SELECT ?, student_id, name, checked_in_at, voted_at FROM members", (rnd,),
+        )
+        conn.execute("UPDATE members SET voted_at = NULL, login_at = NULL, checked_in_at = NULL, "
+                     "code_expired_at = NULL")
+        for p in res["positions"]:
+            if p["result"] != "tie" or p["has_runoff"]:
+                continue
+            # 找出最原本的職位名稱，並算出這是第幾次決選
+            root, depth = p, 1
+            while root.get("runoff_of") is not None:
+                root, depth = by_id[root["runoff_of"]], depth + 1
+            title = f"{root['title']}（決選）" if depth == 1 else f"{root['title']}（第{depth}次決選）"
+            sort_order = conn.execute("SELECT sort_order FROM positions WHERE id = ?",
+                                      (p["id"],)).fetchone()[0]
+            pid = conn.execute(
+                "INSERT INTO positions (title, sort_order, round, runoff_of) VALUES (?, ?, ?, ?)",
+                (title, sort_order, new_round, p["id"]),
+            ).lastrowid
+            for c in p["candidates"]:
+                if c["leading"]:  # 同票的最高票候選人
+                    intro = conn.execute("SELECT intro FROM candidates WHERE id = ?",
+                                         (c["id"],)).fetchone()[0]
+                    conn.execute("INSERT INTO candidates (position_id, name, intro) VALUES (?, ?, ?)",
+                                 (pid, c["name"], intro))
+            created.append(title)
+        for key, value in (("round", str(new_round)), ("status", "pending"), ("opened_at", ""),
+                           ("closed_at", ""), ("ends_at", "")):
+            set_setting(conn, key, value)
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return created
+
+
 def vote_log(conn) -> List[sqlite3.Row]:
-    """簽到與投票時間紀錄：誰在何時簽到、何時投票（不含投給誰）。"""
+    """本輪簽到與投票時間紀錄：誰在何時簽到、何時投票（不含投給誰）。"""
     return conn.execute(
         "SELECT student_id, name, checked_in_at, voted_at FROM members "
         "ORDER BY voted_at IS NULL, voted_at, student_id"
+    ).fetchall()
+
+
+def vote_history(conn) -> List[sqlite3.Row]:
+    """之前各輪（決選前）的簽到與投票時間紀錄。"""
+    return conn.execute(
+        "SELECT round, student_id, name, checked_in_at, voted_at FROM vote_history "
+        "ORDER BY round, voted_at IS NULL, voted_at, student_id"
     ).fetchall()

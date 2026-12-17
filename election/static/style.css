@@ -146,3 +146,15 @@ details { margin-top: 1rem; }
 
 .codes-notice { margin-bottom: 1rem; }
 .codes-notice form { margin-top: .6rem; }
+
+/* ---------- 同票 TIE / 決選 ---------- */
+.tag.tiebig { background: #fde8e8; color: var(--danger); letter-spacing: .02em; }
+.tag.runoff { background: #e8eefc; color: var(--primary); }
+.tie-notice { border-left: 4px solid var(--danger); margin: 1rem 0; }
+.tie-notice form { margin-top: .6rem; }
+.round-banner { background: #e8eefc; color: var(--primary); padding: .6rem 1rem; border-radius: 8px;
+                font-weight: 600; margin-bottom: 1rem; }
+.board-page .round-banner { background: #23305a; color: #c9d6ff; font-size: 1.3rem; text-align: center; }
+.result.tiebig { background: #4a1616; color: #ff9b9b; font-size: 1.5rem; letter-spacing: .05em; }
+.runoff-badge { font-size: .9rem; background: #23305a; color: #c9d6ff; padding: .1rem .5rem;
+                border-radius: 6px; margin-left: .5rem; vertical-align: middle; }

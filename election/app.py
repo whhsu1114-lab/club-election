@@ -192,6 +192,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
         return render_template(
             "vote.html", member=member, form=db.get_ballot_form(conn),
             deadline=db.login_deadline(conn, member["login_at"]),
+            round=db.current_round(conn),
             limit=db.vote_time_limit(conn),
         )
 
@@ -301,7 +302,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
         warn_codes_file()
         return render_template("admin.html", result=db.tally(conn), log=db.vote_log(conn),
                                vote_time_limit=db.vote_time_limit(conn),
-                               codes_path=codesfile.codes_path(conn))
+                               codes_path=codesfile.codes_path(conn), history=db.vote_history(conn))
 
     def warn_codes_file():
         if not codesfile.LAST["ok"]:
@@ -392,6 +393,21 @@ def create_app(config: Optional[dict] = None) -> Flask:
                                    "file": os.path.basename(codesfile.LAST["path"]) if codesfile.LAST["ok"] else ""}
         return redirect(url_for("admin_checkin"))
 
+    @app.post("/admin/runoff")
+    @admin_required
+    def admin_runoff():
+        """為 TIE（同票待決）的職位建立決選投票。"""
+        conn = get_db()
+        try:
+            titles = db.create_runoffs(conn)
+        except db.CannotRunoff:
+            flash("目前不能建立決選：投票必須先結束，而且要有 TIE（同票待決）的職位", "error")
+            return redirect(url_for("admin"))
+        flash(f"已建立第 {db.current_round(conn)} 輪決選投票：{'、'.join(titles)}。"
+              "選票上只會有同票的候選人。全體社員需要重新到簽到處簽到、拿新的投票碼，"
+              "準備好後請按「開始投票」。", "ok")
+        return redirect(url_for("admin"))
+
     @app.post("/admin/new_codes")
     @admin_required
     def admin_new_codes():
@@ -408,9 +424,14 @@ def create_app(config: Optional[dict] = None) -> Flask:
         buf = io.StringIO()
         buf.write("﻿")  # 讓 Excel 正確顯示中文
         w = csv.writer(buf)
-        w.writerow(["學號", "姓名", "簽到時間", "投票時間"])
-        for r in db.vote_log(get_db()):
-            w.writerow([r["student_id"], r["name"], clock.display(r["checked_in_at"]) or "未簽到",
+        conn = get_db()
+        w.writerow(["輪次", "學號", "姓名", "簽到時間", "投票時間"])
+        for r in db.vote_history(conn):
+            w.writerow([r["round"], r["student_id"], r["name"], clock.display(r["checked_in_at"]) or "未簽到",
+                        clock.display(r["voted_at"]) or "未投票"])
+        rnd = db.current_round(conn)
+        for r in db.vote_log(conn):
+            w.writerow([rnd, r["student_id"], r["name"], clock.display(r["checked_in_at"]) or "未簽到",
                         clock.display(r["voted_at"]) or "未投票"])
         return Response(
             buf.getvalue(),
@@ -432,9 +453,15 @@ def create_app(config: Optional[dict] = None) -> Flask:
             if p["candidates"]:
                 w.writerow([p["title"], "（棄權）", p["abstain"], ""])
             if p["substitute"]:
-                w.writerow([p["title"], p["winner"], "", f"遞補（原參選{p['substitute_from']}，得 {p['substitute_votes']} 票）"])
+                w.writerow([p["title"], p["winner"], "", ("暫定" if p["substitute_provisional"] else "") +
+                            f"遞補（原參選{p['substitute_from']}，得 {p['substitute_votes']} 票）" +
+                            ("，待 TIE 決定後確認" if p["substitute_provisional"] else "")])
+            elif p["via_runoff"]:
+                w.writerow([p["title"], p["winner"], "", f"TIE 後經「{p['runoff_title']}」勝出，當選"])
+            elif p["result"] == "tie" and p["has_runoff"]:
+                w.writerow([p["title"], "、".join(p["tied"]), "", f"TIE（同票待決）→ 決選進行中：{p['runoff_title']}"])
             elif p["result"] == "tie":
-                w.writerow([p["title"], "", "", "最高票同票，需另行處理"])
+                w.writerow([p["title"], "、".join(p["tied"]), "", "TIE（同票待決）：需重新投票（Run-off）"])
             elif p["result"] == "vacant":
                 w.writerow([p["title"], "", "", "從缺（無人可遞補）"])
         return Response(

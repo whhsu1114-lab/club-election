@@ -109,7 +109,7 @@ def test_ballot_has_no_link_to_voter(setup):
     db.cast_vote(s["conn"], "A1", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
     cols = {r[1] for t in ("ballots", "ballot_items")
             for r in s["conn"].execute(f"PRAGMA table_info({t})")}
-    assert cols == {"ballot_id", "position_id", "candidate_id"}  # 沒有學號、沒有時間
+    assert cols == {"ballot_id", "position_id", "candidate_id", "round"}  # 沒有學號、沒有時間（round 只是第幾輪，同輪每張票都一樣）
     ballot_id = s["conn"].execute("SELECT ballot_id FROM ballots").fetchone()[0]
     dump = "\n".join(s["conn"].iterdump())
     # 選票 ID 不會出現在任何跟社員相關的資料列
@@ -667,3 +667,168 @@ def test_checkin_after_voting_gives_no_code(setup):
 
 def codesfile_codes(s):
     return _read_codes(s)
+
+
+# ---------------------------------------------------------------- 新功能 8：同票 TIE 與決選（Run-off）
+def _tie_round1(s):
+    """社長：甲 1 票、乙 1 票（同票）；副社長：丙 2 票（確定當選）"""
+    db.cast_vote(s["conn"], "A1", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
+    db.cast_vote(s["conn"], "A2", {s["p1"]: s["c2"], s["p2"]: s["c3"]})
+    db.cast_vote(s["conn"], "A3", {s["p1"]: None, s["p2"]: None})
+
+
+def _by_title(res):
+    return {p["title"]: p for p in res["positions"]}
+
+
+def test_tie_is_marked_not_assigned(setup):
+    s = setup
+    _tie_round1(s)
+    res = db.tally(s["conn"])
+    pres = _by_title(res)["社長"]
+    assert pres["result"] == "tie" and pres["winner"] is None
+    assert sorted(pres["tied"]) == ["乙", "甲"]
+    assert not any(c["elected"] for c in pres["candidates"])     # 沒有任何人被指定當選
+    assert res["unresolved_ties"] == ["社長"]
+    assert not res["can_runoff"]                                  # 投票還沒結束不能建立決選
+    with pytest.raises(db.CannotRunoff):
+        db.create_runoffs(s["conn"])
+    db.close_election(s["conn"])
+    assert db.tally(s["conn"])["can_runoff"]
+
+
+def test_create_runoff(setup):
+    s = setup
+    _tie_round1(s)
+    db.close_election(s["conn"])
+    assert db.create_runoffs(s["conn"]) == ["社長（決選）"]
+    conn = s["conn"]
+    assert db.current_round(conn) == 2 and db.current_status(conn) == "pending"
+    form = db.get_ballot_form(conn)
+    assert [p["title"] for p in form] == ["社長（決選）"]              # 選票上只有同票職位
+    assert sorted(c["name"] for c in form[0]["candidates"]) == ["乙", "甲"]
+    assert all(m["voted_at"] is None for m in db.vote_log(conn))      # 全體可重新投票
+    assert len(db.vote_history(conn)) == 3                            # 第 1 輪紀錄保留
+    res = db.tally(conn)
+    assert res["ballots"] == 0 and res["consistent"]
+    p = _by_title(res)
+    assert p["社長"]["result"] == "tie" and p["社長"]["has_runoff"]
+    assert p["副社長"]["winner"] == "丙"                                # 已確定的結果不受影響
+
+
+def test_runoff_decides_winner(setup):
+    s = setup
+    _tie_round1(s)
+    db.close_election(s["conn"])
+    db.create_runoffs(s["conn"])
+    db.open_election(s["conn"])
+    form = db.get_ballot_form(s["conn"])[0]
+    yi = next(c["id"] for c in form["candidates"] if c["name"] == "乙")
+    jia = next(c["id"] for c in form["candidates"] if c["name"] == "甲")
+    db.cast_vote(s["conn"], "A1", {form["id"]: yi})
+    db.cast_vote(s["conn"], "A2", {form["id"]: yi})
+    db.cast_vote(s["conn"], "A3", {form["id"]: jia})
+    with pytest.raises(db.InvalidBallot):                     # 第 2 輪不能投第 1 輪的職位
+        db.cast_vote(s["conn"], "A1", {s["p1"]: s["c1"]})
+    res = db.tally(s["conn"])
+    p = _by_title(res)
+    assert (p["社長"]["result"], p["社長"]["winner"], p["社長"]["via_runoff"]) == ("elected", "乙", True)
+    assert p["社長（決選）"]["winner"] == "乙"
+    assert res["ballots"] == 3 and res["consistent"] and not res["unresolved_ties"]
+
+
+def test_runoff_tie_again_creates_second_runoff(setup):
+    s = setup
+    _tie_round1(s)
+    db.close_election(s["conn"])
+    db.create_runoffs(s["conn"])
+    db.open_election(s["conn"])
+    form = db.get_ballot_form(s["conn"])[0]
+    ids = [c["id"] for c in form["candidates"]]
+    db.cast_vote(s["conn"], "A1", {form["id"]: ids[0]})
+    db.cast_vote(s["conn"], "A2", {form["id"]: ids[1]})
+    db.close_election(s["conn"])
+    assert db.tally(s["conn"])["unresolved_ties"] == ["社長（決選）"]
+    assert db.create_runoffs(s["conn"]) == ["社長（第2次決選）"]
+    assert db.current_round(s["conn"]) == 3
+
+
+def test_tie_candidates_join_substitute_pool_after_runoff(setup):
+    s = setup
+    db.add_position(s["conn"], "公關", 9)          # 無人參選
+    _tie_round1(s)
+    res = _by_title(db.tally(s["conn"]))
+    assert res["公關"]["result"] == "vacant"         # TIE 未決前，同票者不能遞補
+    db.close_election(s["conn"])
+    db.create_runoffs(s["conn"])
+    db.open_election(s["conn"])
+    form = db.get_ballot_form(s["conn"])[0]
+    jia = next(c["id"] for c in form["candidates"] if c["name"] == "甲")
+    db.cast_vote(s["conn"], "A1", {form["id"]: jia})
+    res = _by_title(db.tally(s["conn"]))
+    assert res["社長"]["winner"] == "甲"
+    assert (res["公關"]["winner"], res["公關"]["substitute"]) == ("乙", True)   # 決選落選者可遞補
+
+
+def test_admin_runoff_flow_and_csv(setup):
+    s = setup
+    _tie_round1(s)
+    db.close_election(s["conn"])
+    c = _admin(s)
+    html = c.get("/admin").get_data(as_text=True)
+    assert "TIE 同票待決" in html and "建立決選投票（Run-off）" in html
+    csv_text = c.get("/admin/results.csv").get_data(as_text=True)
+    assert "TIE（同票待決）：需重新投票（Run-off）" in csv_text
+    r = c.post("/admin/runoff", data={"_csrf": csrf(c, "/admin")}, follow_redirects=True)
+    assert "已建立第 2 輪決選投票：社長（決選）" in r.get_data(as_text=True)
+    assert "第 2 輪" in c.get("/admin").get_data(as_text=True)
+    data = s["app"].test_client().get("/api/results").get_json()
+    assert data["round"] == 2
+    log_csv = c.get("/admin/vote_log.csv").get_data(as_text=True)
+    assert log_csv.count("\n1,") == 3      # 第 1 輪紀錄仍在
+
+
+def test_runoff_vote_page_through_web(setup):
+    s = setup
+    _tie_round1(s)
+    db.close_election(s["conn"])
+    db.create_runoffs(s["conn"])
+    db.open_election(s["conn"])
+    code = db.reset_code(s["conn"], "A1")
+    v = s["app"].test_client()
+    html = login(v, "A1", code).get_data(as_text=True)
+    assert "決選選票" in html and "社長（決選）" in html and "副社長" not in html.split("決選選票")[1]
+    form = db.get_ballot_form(s["conn"])[0]
+    r = v.post("/vote", data={f"position_{form['id']}": form["candidates"][0]["id"], "_csrf": csrf(v, "/vote")})
+    assert "投票完成" in r.get_data(as_text=True)
+
+
+def test_old_database_gets_round_columns(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old2.db")
+    old = sqlite3.connect(path)
+    old.executescript("""
+        CREATE TABLE positions (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL UNIQUE,
+                                sort_order INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE ballots (ballot_id TEXT PRIMARY KEY) WITHOUT ROWID;
+        INSERT INTO positions (title) VALUES ('社長');
+    """)
+    old.commit(); old.close()
+    conn = db.connect(path)
+    db.init_db(conn)
+    assert {"round", "runoff_of"} <= {r["name"] for r in conn.execute("PRAGMA table_info(positions)")}
+    assert "round" in {r["name"] for r in conn.execute("PRAGMA table_info(ballots)")}
+    assert db.get_positions(conn)[0]["round"] == 1
+
+
+
+def test_substitution_provisional_while_tie_pending():
+    ps = [_pos("社長", ("甲", 3), ("乙", 3)),
+          _pos("副社長", ("丙", 4), ("丁", 3)),
+          _pos("公關")]
+    db._decide_results(ps)
+    assert ps[0]["result"] == "tie"
+    assert ps[2]["winner"] == "丁" and ps[2]["substitute_provisional"]
+    ps2 = [_pos("社長", ("甲", 4), ("乙", 3)), _pos("副社長", ("丙", 4), ("丁", 3)), _pos("公關")]
+    db._decide_results(ps2)
+    assert ps2[2]["winner"] == "乙" and not ps2[2]["substitute_provisional"]

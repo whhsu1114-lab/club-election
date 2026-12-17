@@ -12,12 +12,23 @@
 
   function resultLine(p, closed) {
     var prefix = closed ? '' : '暫定 ';
+    if (p.result === 'elected' && p.via_runoff) {
+      return '<div class="result win">🏆 當選：' + esc(p.winner) + ' <small>（TIE 後經決選勝出）</small></div>';
+    }
+    if (p.result === 'tie') {
+      // 同票：明確標示 TIE，不指定任何人當選
+      return '<div class="result tiebig">TIE 同票待決：' + p.tied.map(esc).join('、') +
+        (p.has_runoff ? ' <small>→ ' + esc(p.runoff_title) + '</small>'
+                      : (closed ? ' <small>→ 需重新投票（Run-off）</small>' : '')) + '</div>';
+    }
     if (p.result === 'elected' && p.substitute) {
-      return '<div class="result sub">' + prefix + '遞補：' + esc(p.winner) +
-        ' <small>（原參選' + esc(p.substitute_from) + '，' + p.substitute_votes + ' 票）</small></div>';
+      var pre = (p.substitute_provisional && closed) ? '暫定 ' : prefix;
+      return '<div class="result sub">' + pre + '遞補：' + esc(p.winner) +
+        ' <small>（原參選' + esc(p.substitute_from) + '，' + p.substitute_votes + ' 票' +
+        (p.substitute_provisional ? '，待 TIE 決定後確認' : '') + '）</small></div>';
     }
     if (p.result === 'elected') return '<div class="result win">' + (closed ? '🏆 當選：' : '目前領先：') + esc(p.winner) + '</div>';
-    if (p.result === 'tie') return '<div class="result tie">最高票同票</div>';
+    if (p.is_runoff) return '<div class="result tie">決選投票中</div>';
     return '<div class="result tie">從缺</div>';
   }
 
@@ -25,6 +36,9 @@
     if (window.syncServerClock) window.syncServerClock(d.server_time);
     if (window.updateCountdown) window.updateCountdown(d.status, d.ends_at);
     var closed = d.status === 'closed';
+    var rb = $('round');
+    rb.hidden = d.round <= 1;
+    rb.textContent = '第 ' + d.round + ' 輪：同票決選投票';
 
     var pill = $('status');
     pill.textContent = STATUS[d.status] || d.status;
@@ -54,8 +68,10 @@
           '<div class="bar-track"><div class="bar-fill" style="width:' + (p.abstain / max * 100) + '%"></div></div>' +
           '<div class="bar-num">' + p.abstain + '</div></div>';
       }
-      var showResult = closed || (!p.no_candidates && p.result === 'elected');
-      return '<div class="position-card"><h2>' + esc(p.title) + '</h2>' + rows +
+      var showResult = closed || p.result === 'tie' || p.via_runoff ||
+                       (!p.no_candidates && p.result === 'elected');
+      return '<div class="position-card"><h2>' + esc(p.title) +
+        (p.is_runoff ? '<span class="runoff-badge">決選</span>' : '') + '</h2>' + rows +
         (showResult ? resultLine(p, closed) : '') + '</div>';
     }).join('');
     $('positions').innerHTML = html;

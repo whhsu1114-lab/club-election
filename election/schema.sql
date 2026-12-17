@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS positions (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     title       TEXT NOT NULL UNIQUE,
-    sort_order  INTEGER NOT NULL DEFAULT 0
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    round       INTEGER NOT NULL DEFAULT 1,  -- 第幾輪投票的職位（2 以上 = 同票決選）
+    runoff_of   INTEGER                      -- 決選職位：原本同票的是哪個職位
 );
 
 -- 候選人
@@ -35,8 +37,19 @@ CREATE TABLE IF NOT EXISTS candidates (
 -- 讓資料在檔案中依隨機 ID 排序，而不是依寫入順序 → 無法用「第幾張票」對應「第幾個投票的人」。
 -- 刻意不存時間欄位，避免用投票時間反推是誰投的。
 CREATE TABLE IF NOT EXISTS ballots (
-    ballot_id  TEXT PRIMARY KEY
+    ballot_id  TEXT PRIMARY KEY,
+    round      INTEGER NOT NULL DEFAULT 1    -- 第幾輪的選票
 ) WITHOUT ROWID;
+
+-- 進入決選前，把上一輪的簽到／投票時間紀錄存在這裡（一樣不含投給誰）
+CREATE TABLE IF NOT EXISTS vote_history (
+    round          INTEGER NOT NULL,
+    student_id     TEXT NOT NULL,
+    name           TEXT NOT NULL,
+    checked_in_at  TEXT,
+    voted_at       TEXT,
+    PRIMARY KEY (round, student_id)
+);
 
 -- 每張選票在各職位的選擇；candidate_id 為 NULL 表示該職位投廢票／棄權
 CREATE TABLE IF NOT EXISTS ballot_items (
@@ -61,3 +74,4 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('require_checkin', '0'); -- 
 INSERT OR IGNORE INTO settings (key, value) VALUES ('vote_time_limit', '5'); -- 登入後幾分鐘內要投完；0 = 不限
 INSERT OR IGNORE INTO settings (key, value) VALUES ('codes_invalidated_at', ''); -- 投票結束時全部投票碼作廢的時間；產生新碼後清空
 INSERT OR IGNORE INTO settings (key, value) VALUES ('codes_file', 'codes.csv'); -- 投票碼 Excel 檔（系統會自動更新）
+INSERT OR IGNORE INTO settings (key, value) VALUES ('round', '1');                -- 目前第幾輪投票（2 以上 = 決選）
