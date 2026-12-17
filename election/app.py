@@ -118,7 +118,14 @@ def create_app(config: Optional[dict] = None) -> Flask:
     # ------------------------------------------------------------ 社員：登入
     @app.get("/")
     def index():
-        status = db.current_status(get_db())
+        conn = get_db()
+        if session.get("voter"):
+            # 不小心離開投票畫面（返回鍵、關掉分頁再打開）：時限內直接帶回選票，不用重新登入
+            member, _ = active_voter(conn)
+            if member is not None and db.current_status(conn) == "open":
+                flash("你有尚未送出的選票，已帶你回到投票畫面", "ok")
+                return redirect(url_for("vote"))
+        status = db.current_status(conn)
         return render_template("login.html", status=status)
 
     @app.post("/login")

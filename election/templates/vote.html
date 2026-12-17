@@ -18,7 +18,13 @@
   <h1>{% if round > 1 %}決選選票{% else %}選票{% endif %}</h1>
   <p class="muted">{{ member.name }}（{{ member.student_id }}）你好，每個職位請選一位候選人或選擇棄權。送出後無法修改。</p>
 
-  <form method="post" action="{{ url_for('submit_vote') }}" id="ballot">
+  <div class="draft-note restored" id="draft-restored" hidden>↺ 已恢復你剛才的選擇，請確認後送出。</div>
+  <div class="draft-note away" id="away-notice" hidden>
+    ⚠ 你剛剛離開了投票畫面，<strong>選票還沒有送出</strong>。選擇已保留，請確認後按下方「確認送出選票」。
+  </div>
+
+  <form method="post" action="{{ url_for('submit_vote') }}" id="ballot"
+        data-draft-key="{{ member.student_id }}:{{ round }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     {% for p in form %}
       <fieldset class="position">
@@ -38,11 +44,13 @@
     {% else %}
       <p class="notice">尚未設定任何職位與候選人。</p>
     {% endfor %}
+    <p class="draft-saved small muted" id="draft-saved" hidden>✓ 選擇已自動暫存（尚未送出）。不小心離開時，回到這裡會自動恢復。</p>
     <button type="submit" class="btn primary big">確認送出選票</button>
   </form>
 </section>
 {% endblock %}
 {% block scripts %}
+<script src="{{ url_for('static', filename='ballot_guard.js') }}"></script>
 <script>
   var ballot = document.getElementById('ballot');
   ballot.addEventListener('submit', function (e) {
@@ -70,6 +78,7 @@
       if (left <= 0) {
         clearInterval(timer);
         ballot.querySelector('button[type=submit]').disabled = true;
+        if (window.ballotGuard) window.ballotGuard.leave();   // 時間到：清除暫存、不跳離開提醒
         location.href = "{{ url_for('vote_timeout') }}";
       }
     }, 250);

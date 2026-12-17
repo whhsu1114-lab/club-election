@@ -10,6 +10,13 @@
 {% endblock %}
 {% block scripts %}
 <script>
+  // 投票完成：清除這個分頁裡暫存的選擇，下一位使用同一台裝置的人看不到
+  try {
+    for (var i = sessionStorage.length - 1; i >= 0; i--) {
+      var k = sessionStorage.key(i);
+      if (k && k.indexOf('ballot:') === 0) sessionStorage.removeItem(k);
+    }
+  } catch (e) {}
   // 公用投票機：10 秒後自動回到登入頁
   setTimeout(function () { location.href = "{{ url_for('index') }}"; }, 10000);
 </script>

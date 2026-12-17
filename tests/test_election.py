@@ -909,3 +909,41 @@ def test_import_candidates_recommended_column(tmp_path, monkeypatch):
     conn = db.connect(str(tmp_path / "m.db"))
     cands = {c["name"]: c["priority"] for c in db.get_positions(conn)[0]["candidates"]}
     assert cands == {"甲": 0, "乙": 1}
+
+
+
+# ---------------------------------------------------------------- 新功能 10：離開投票畫面保護
+def test_vote_page_has_leave_guard(setup):
+    s = setup
+    c = s["app"].test_client()
+    html = login(c, "A1", s["codes"]["A1"]).get_data(as_text=True)
+    assert "ballot_guard.js" in html and 'data-draft-key="A1:1"' in html
+    js = c.get("/static/ballot_guard.js").get_data(as_text=True)
+    assert "beforeunload" in js and "sessionStorage" in js and "popstate" in js
+
+
+def test_index_returns_active_voter_to_ballot(setup):
+    s = setup
+    c = s["app"].test_client()
+    login(c, "A1", s["codes"]["A1"])
+    r = c.get("/")                                   # 不小心回到首頁
+    assert r.status_code == 302 and r.headers["Location"].endswith("/vote")
+    assert "尚未送出的選票" in c.get("/vote").get_data(as_text=True)
+
+
+def test_index_shows_login_after_voting(setup):
+    s = setup
+    c = s["app"].test_client()
+    login(c, "A1", s["codes"]["A1"])
+    c.post("/vote", data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
+                          "_csrf": csrf(c, "/vote")})
+    assert c.get("/").status_code == 200             # 投完就不會再被帶回選票
+
+
+def test_done_page_clears_draft(setup):
+    s = setup
+    c = s["app"].test_client()
+    login(c, "A1", s["codes"]["A1"])
+    r = c.post("/vote", data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
+                              "_csrf": csrf(c, "/vote")})
+    assert "sessionStorage.removeItem" in r.get_data(as_text=True)
