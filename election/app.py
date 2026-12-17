@@ -260,7 +260,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
 
     @app.get("/api/results")
     def api_results():
-        resp = jsonify(db.tally(get_db()))
+        resp = jsonify(db.public_tally(get_db()))
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
@@ -307,7 +307,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
     def admin():
         conn = get_db()
         warn_codes_file()
-        return render_template("admin.html", result=db.tally(conn), log=db.vote_log(conn),
+        return render_template("admin.html", result=db.public_tally(conn), log=db.vote_log(conn),
                                vote_time_limit=db.vote_time_limit(conn),
                                codes_path=codesfile.codes_path(conn), history=db.vote_history(conn))
 
@@ -339,6 +339,13 @@ def create_app(config: Optional[dict] = None) -> Flask:
         elif action == "checkin_off":
             db.set_setting(conn, "require_checkin", "0")
             flash("已關閉現場簽到要求", "ok")
+        elif action in ("hide_on", "hide_off"):
+            if db.current_status(conn) == "open":
+                flash("投票進行中不能切換，避免中途查看票數", "error")
+            else:
+                db.set_setting(conn, "hide_live_results", "1" if action == "hide_on" else "0")
+                flash("已設定：投票期間不公開票數，結束後才開票" if action == "hide_on"
+                      else "已設定：投票期間即時公開票數（人數少時可能被反推投票內容）", "ok")
         elif action == "set_limit":
             minutes = _to_float(request.form.get("vote_time_limit", ""))
             if minutes is not None and minutes >= 0:
@@ -381,7 +388,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
         ).fetchall()
         warn_codes_file()
         return render_template("checkin.html", recent=recent, expired=expired,
-                               new_code=session.pop("new_code", None), result=db.tally(conn))
+                               new_code=session.pop("new_code", None), result=db.public_tally(conn))
 
     @app.post("/admin/reissue")
     @admin_required
@@ -466,7 +473,10 @@ def create_app(config: Optional[dict] = None) -> Flask:
     @app.get("/admin/results.csv")
     @admin_required
     def admin_results_csv():
-        res = db.tally(get_db())
+        res = db.public_tally(get_db())
+        if res["results_hidden"]:
+            flash("投票進行中不公開票數，投票結束後才能下載開票結果", "error")
+            return redirect(url_for("admin"))
         buf = io.StringIO()
         buf.write("﻿")
         w = csv.writer(buf)

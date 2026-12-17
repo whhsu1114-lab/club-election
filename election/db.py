@@ -562,6 +562,37 @@ def tally(conn) -> dict:
     }
 
 
+def hide_live_results(conn) -> bool:
+    return get_setting(conn, "hide_live_results") != "0"
+
+
+def public_tally(conn) -> dict:
+    """
+    給看板、後台、API、CSV 使用的開票結果。
+
+    投票進行中（且開啟「投票期間不公開票數」）時，伺服器直接把各候選人的票數、棄權數、
+    領先者、當選與遞補結果全部拿掉，只留下投票人數與投票率。
+    原因：投票人數少時，觀察者可以把「某人幾點投票」（現場觀察或後台時間紀錄）
+    和「看板上哪位候選人剛好多一票」對照，反推出這個人投給誰。
+    投票一結束就回傳完整結果（即時開票）。
+    """
+    res = tally(conn)
+    res["hide_live_results"] = hide_live_results(conn)
+    res["results_hidden"] = res["status"] == "open" and res["hide_live_results"]
+    if not res["results_hidden"]:
+        return res
+    res["positions"] = [
+        {"id": p["id"], "title": p["title"], "round": p["round"], "runoff_of": p["runoff_of"],
+         "is_runoff": p["is_runoff"], "current": p["current"], "no_candidates": p["no_candidates"],
+         # 依原本名單順序（候選人 ID）排列。不能沿用依票數排序的順序，否則排名本身就會洩漏誰領先
+         "candidates": [{"id": c["id"], "name": c["name"], "recommended": c["recommended"]}
+                        for c in sorted(p["candidates"], key=lambda c: c["id"])]}
+        for p in res["positions"]
+    ]
+    res["unresolved_ties"], res["can_runoff"] = [], False
+    return res
+
+
 class CannotRunoff(Exception):
     """目前不能建立決選（投票尚未結束，或沒有同票的職位）"""
 

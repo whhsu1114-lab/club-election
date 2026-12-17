@@ -223,6 +223,10 @@ def test_tally_and_api(setup):
     db.cast_vote(s["conn"], "A3", {s["p1"]: s["c2"], s["p2"]: s["c3"]})
     data = s["app"].test_client().get("/api/results").get_json()
     assert data["voted"] == 3 and data["total_members"] == 3 and data["turnout"] == 100.0
+    assert data["results_hidden"]                       # 投票中不公開票數
+    db.close_election(s["conn"])                        # 結束後立即開票
+    data = s["app"].test_client().get("/api/results").get_json()
+    assert not data["results_hidden"]
     president = data["positions"][0]
     assert [(c["name"], c["votes"], c["leading"]) for c in president["candidates"]] == \
            [("甲", 2, True), ("乙", 1, False)]
@@ -947,3 +951,81 @@ def test_done_page_clears_draft(setup):
     r = c.post("/vote", data={f"position_{s['p1']}": s["c1"], f"position_{s['p2']}": s["c3"],
                               "_csrf": csrf(c, "/vote")})
     assert "sessionStorage.removeItem" in r.get_data(as_text=True)
+
+
+
+# ---------------------------------------------------------------- 新功能 11：投票中不公開票數（防反推）
+def _contains_counts(obj):
+    """遞迴檢查 JSON 裡有沒有任何會洩漏得票的欄位"""
+    leak = {"votes", "abstain", "leading", "elected", "winner", "tied", "substitute_votes"}
+    if isinstance(obj, dict):
+        return any(k in leak for k in obj) or any(_contains_counts(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_contains_counts(v) for v in obj)
+    return False
+
+
+def test_api_leaks_no_counts_while_open(setup):
+    s = setup
+    db.cast_vote(s["conn"], "A1", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
+    data = s["app"].test_client().get("/api/results").get_json()
+    assert data["results_hidden"] and data["voted"] == 1
+    assert not _contains_counts(data["positions"])
+    assert [c["name"] for c in data["positions"][0]["candidates"]] == ["甲", "乙"]
+
+
+def test_admin_cannot_see_counts_while_open(setup):
+    s = setup
+    for i in range(3):   # 甲 3 票
+        db.cast_vote(s["conn"], f"A{i+1}", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
+    c = _admin(s)
+    html = c.get("/admin").get_data(as_text=True)
+    assert "投票進行中，不公開各候選人票數" in html
+    assert "當選：甲" not in html and "<td>3</td>" not in html
+    r = c.get("/admin/results.csv", follow_redirects=True)
+    assert "投票結束後才能下載開票結果" in r.get_data(as_text=True)
+    status = c.get("/admin/results.csv")
+    assert status.status_code == 302
+
+
+def test_cannot_toggle_hiding_while_open(setup):
+    s = setup
+    c = _admin(s)
+    r = c.post("/admin/status", data={"action": "hide_off", "_csrf": csrf(c, "/admin")}, follow_redirects=True)
+    assert "投票進行中不能切換" in r.get_data(as_text=True)
+    assert db.hide_live_results(s["conn"])
+
+
+def test_live_results_when_hiding_turned_off(setup):
+    s = setup
+    db.close_election(s["conn"])
+    c = _admin(s)
+    c.post("/admin/status", data={"action": "hide_off", "_csrf": csrf(c, "/admin")})
+    assert not db.hide_live_results(s["conn"])
+    db.open_election(s["conn"])
+    db.cast_vote(s["conn"], "A1", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
+    data = s["app"].test_client().get("/api/results").get_json()
+    assert not data["results_hidden"] and data["positions"][0]["candidates"][0]["votes"] == 1
+
+
+def test_cli_status_hides_counts_while_open(setup, capsys):
+    import os, subprocess, sys
+    s = setup
+    db.cast_vote(s["conn"], "A1", {s["p1"]: s["c1"], s["p2"]: s["c3"]})
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = subprocess.run([sys.executable, os.path.join(root, "manage.py"), "status"],
+                         env=dict(os.environ, ELECTION_DB=s["path"]), cwd=root,
+                         capture_output=True, text=True, encoding="utf-8").stdout
+    assert "不公開各候選人票數" in out and "甲" not in out
+
+
+
+def test_hidden_view_order_does_not_reveal_leader(setup):
+    """乙 領先時，投票中的名單順序仍是原本的 甲、乙，不能讓排序洩漏誰領先。"""
+    s = setup
+    db.cast_vote(s["conn"], "A1", {s["p1"]: s["c2"], s["p2"]: s["c3"]})
+    db.cast_vote(s["conn"], "A2", {s["p1"]: s["c2"], s["p2"]: s["c3"]})
+    data = s["app"].test_client().get("/api/results").get_json()
+    assert [c["name"] for c in data["positions"][0]["candidates"]] == ["甲", "乙"]
+    html = _admin(s).get("/admin").get_data(as_text=True)
+    assert html.index("甲") < html.index("乙")

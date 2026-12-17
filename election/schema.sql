@@ -76,3 +76,4 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('vote_time_limit', '5'); -- 
 INSERT OR IGNORE INTO settings (key, value) VALUES ('codes_invalidated_at', ''); -- 投票結束時全部投票碼作廢的時間；產生新碼後清空
 INSERT OR IGNORE INTO settings (key, value) VALUES ('codes_file', 'codes.csv'); -- 投票碼 Excel 檔（系統會自動更新）
 INSERT OR IGNORE INTO settings (key, value) VALUES ('round', '1');                -- 目前第幾輪投票（2 以上 = 決選）
+INSERT OR IGNORE INTO settings (key, value) VALUES ('hide_live_results', '1');    -- 1 = 投票進行中不公開各候選人票數（防止反推投票者選擇）

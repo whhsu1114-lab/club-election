@@ -54,6 +54,23 @@
     $('turnout-fill').style.width = d.turnout + '%';
     $('consistency').hidden = d.consistent;
 
+    $('hidden-note').hidden = !d.results_hidden;
+    if (d.results_hidden) {
+      // 投票進行中：伺服器不提供票數，只列出候選人
+      $('positions').innerHTML = d.positions.filter(function (p) { return p.current; }).map(function (p) {
+        var names = p.no_candidates ? '<div class="muted">此職位無人參選</div>' :
+          p.candidates.map(function (c) {
+            return '<div class="bar-row"><div class="bar-name">' + esc(c.name) +
+              (c.recommended ? ' <span class="rec">★</span>' : '') + '</div>' +
+              '<div class="bar-track sealed"></div><div class="bar-num">🔒</div></div>';
+          }).join('');
+        return '<div class="position-card"><h2>' + esc(p.title) +
+          (p.is_runoff ? '<span class="runoff-badge">決選</span>' : '') + '</h2>' + names + '</div>';
+      }).join('');
+      $('updated').textContent = '最後更新：' + new Date(d.server_time).toLocaleTimeString('zh-TW', { hour12: false, timeZone: 'Asia/Taipei' });
+      return;
+    }
+
     var html = d.positions.map(function (p) {
       var max = Math.max(1, d.ballots);
       var rows;

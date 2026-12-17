@@ -116,12 +116,15 @@ def cmd_runoff(_args):
 
 
 def cmd_status(_args):
-    r = db.tally(get_conn())
+    r = db.public_tally(get_conn())
     print(f"{r['title']}｜狀態：{r['status']}")
     print(f"已投票 {r['voted']}/{r['total_members']}（{r['turnout']}%），選票 {r['ballots']} 張",
           "✓" if r["consistent"] else "⚠ 不一致")
     if r["round"] > 1:
         print(f"目前是第 {r['round']} 輪（同票決選）")
+    if r["results_hidden"]:
+        print("\n投票進行中，為了保護投票隱私不公開各候選人票數，投票結束後即可查看。")
+        return
     for p in r["positions"]:
         if p["substitute"]:
             res = (("暫定" if p["substitute_provisional"] else "") + f"遞補：{p['winner']}（原參選{p['substitute_from']}）"
